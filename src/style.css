@@ -5,6 +5,7 @@
   --text: #e6e2d6;
   --muted: #9aa6b8;
   --accent: #e0b84a;
+  color-scheme: dark;
   font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   color: var(--text);
 }

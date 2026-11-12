@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "bench": "node bench/microbench.js"
+    "bench": "node bench/microbench.js",
+    "build:single": "npm run build && node scripts/inline.mjs dist-single/index.html"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

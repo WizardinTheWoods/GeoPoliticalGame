@@ -4,6 +4,7 @@ import { MapRenderer, type VehicleFrame } from './render/renderer';
 import { buildAtlas } from './render/sprites/tiles';
 import { WorldView } from './render/worldView';
 import type { FromWorker, ToWorker } from './sim/protocol';
+import { startSim, type SimLink } from './simLink';
 import { DEPOSIT_RESOURCE, T, TERRAIN, WATER_NAMES, isLand } from './sim/terrain';
 import { buildGallery } from './ui/gallery';
 import { TopBar, type Tool } from './ui/topbar';
@@ -37,8 +38,8 @@ const topbar = new TopBar(document.getElementById('topbar')!, {
   onGallery: () => galleryEl.classList.toggle('hidden'),
 });
 
-const worker = new Worker(new URL('./sim/worker.ts', import.meta.url), { type: 'module' });
-const send = (m: ToWorker) => worker.postMessage(m);
+let link: SimLink | null = null;
+const send = (m: ToWorker) => link?.send(m);
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 function showToast(text: string) {
@@ -48,8 +49,7 @@ function showToast(text: string) {
   toastTimer = setTimeout(() => toast.classList.remove('show'), 2500);
 }
 
-worker.onmessage = (e: MessageEvent<FromWorker>) => {
-  const m = e.data;
+function onSimMessage(m: FromWorker) {
   switch (m.type) {
     case 'world': {
       view = new WorldView(m);
@@ -84,8 +84,11 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       showToast(m.reason);
       break;
   }
-};
-send({ type: 'init', seed, w: mapW, h: mapH });
+}
+void startSim({ type: 'init', seed, w: mapW, h: mapH }, onSimMessage).then((l) => {
+  link = l;
+  if (l.mode === 'main-thread') console.info('Web Workers unavailable: running the sim on the main thread.');
+});
 
 // ---- Input --------------------------------------------------------------------------
 let mouse: [number, number] = [-1, -1];

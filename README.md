@@ -14,7 +14,15 @@ paramount-leader powers. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full des
 - Boats (sea cogs and river barges) that pathfind in the sim worker.
 - Canvas 2D renderer that works **without a GPU**.
 
-## Run
+## Play
+- **Hosted (after one-time setup):** https://wizardinthewoods.github.io/GeoPoliticalGame/
+  This updates automatically on every push to `main` (see `.github/workflows/pages.yml`).
+  To set it up: repo **Settings → Pages → Source: GitHub Actions**, then merge to `main`.
+- **Single file:** `npm run build:single` writes `dist-single/index.html`, a 50 KB file that
+  runs offline. Double-click it. (Opened from disk, the sim runs on the main thread
+  because browsers block workers for `file://` pages. It still plays.)
+
+## Run (development)
 ```bash
 npm install
 ```
