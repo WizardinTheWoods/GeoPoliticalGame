@@ -11,7 +11,9 @@ paramount-leader powers. See [`docs/DESIGN.md`](docs/DESIGN.md) for the full des
 - Fertility overlay, a resource bar (wood, gold, copper, iron, food), hover inspection.
 - Sprite sheet: three human man/woman pairs (white, black and Asian palettes), plus elf,
   dwarf, orc, tiles, boats and resource icons.
-- Boats (sea cogs and river barges) that pathfind in the sim worker.
+- Climate and 13 biomes (temperature × moisture), landforms, rivers, lakes.
+- Movers with health and cargo capacity: traders (40 CU), river barges (120), cogs (300).
+- Fixed 10 ms sim tick with pause and speed controls.
 - Canvas 2D renderer that works **without a GPU**.
 
 ## Play
@@ -31,8 +33,15 @@ npm run dev
 ```
 Then open the printed URL. Optional query parameters: `?seed=42&w=256&h=160`.
 
-Controls: drag or WASD to pan, wheel to zoom, **C** dig canal, **F** fertility overlay,
-**G** sprite sheet, **Esc** inspect.
+Controls:
+- **Pan:** drag or WASD.
+- **Zoom:** mouse wheel (about 30% per notch), **+ / −** (5 levels), or type a level from
+  1 to 100 in the Zoom box.
+- **Speed:** **Space** pauses; **1 / 2 / 3** for 1×, 2×, 4×.
+- **Tools:** **C** dig canal, **F** fertility overlay, **G** sprite sheet, **Esc** inspect.
+- **URL options:** `?seed=42&w=256&h=160&tick=10` (tick length in ms).
+
+Architecture map: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Test
 ```bash

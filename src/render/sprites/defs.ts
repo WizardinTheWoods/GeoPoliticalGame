@@ -154,7 +154,7 @@ export const UNIT_SPRITES: readonly SpriteDef[] = [...humans, ELF, DWARF, ORC];
 
 // ---- Vehicles -------------------------------------------------------------------
 export const SHIP: SpriteDef = {
-  key: 'ship', label: 'Cog (sea, salt water)',
+  key: 'ship', label: 'Cog (salt water, 300 CU)',
   rows: [
     '.......k........',
     '.......kk.......',
@@ -173,7 +173,7 @@ export const SHIP: SpriteDef = {
 };
 
 export const BARGE: SpriteDef = {
-  key: 'riverBoat', label: 'River barge (fresh water)',
+  key: 'riverBoat', label: 'River barge (fresh water, 120 CU)',
   rows: [
     '....kkkkk.....',
     '....kyyyk.....',
@@ -182,6 +182,29 @@ export const BARGE: SpriteDef = {
     '..kkkkkkkkkk..',
   ],
   palette: { k: OUTLINE, y: '#c9a23a', H: '#8a5a30' },
+};
+
+export const TRADER: SpriteDef = {
+  key: 'trader', label: 'Trader (land, 40 CU)',
+  rows: [
+    '....kkkk....',
+    '...khhhhk...',
+    '..khhhhhhk..',
+    '..khsssshk..',
+    '..ksesseSk..',
+    '..kssssssk..',
+    '...kSssSkkk.',
+    '..kkcccckPPk',
+    '.kcCcccckPPk',
+    '.kcCcccckPPk',
+    '.kcCcccckPPk',
+    '.kskppppkkkk',
+    '...kppppk...',
+    '...kpkkpk...',
+    '...kpkkpk...',
+    '..kbbkkbbk..',
+  ],
+  palette: { k: OUTLINE, e: OUTLINE, h: '#5a3a1e', s: '#e0b48a', S: '#c4946a', c: '#5a7a3a', C: '#46602c', P: '#9a7442', p: '#4d4034', b: '#2c231b' },
 };
 
 // ---- Trees (forest overlay) -----------------------------------------------------
@@ -195,6 +218,16 @@ export const TREES: readonly SpriteDef[] = [
     key: 'broadleaf', label: 'Broadleaf',
     rows: ['..kkk..', '.kgggk.', 'kggGggk', 'kgGgggk', '.kgggk.', '..kTk..', '...T...', '...T...'],
     palette: { k: '#1f3a1c', g: '#4a8a3a', G: '#3a6f2e', T: '#5a3d22' },
+  },
+  {
+    key: 'snowConifer', label: 'Snowy conifer',
+    rows: ['...k...', '..kwk..', '..kgk..', '.kwwgk.', '.kgGgk.', 'kwwwGgk', 'kgGgggk', '.kkTkk.', '...T...', '...T...'],
+    palette: { k: '#1c3320', g: '#2f5a3a', G: '#244a30', w: '#eef3f6', T: '#5a3d22' },
+  },
+  {
+    key: 'acacia', label: 'Acacia',
+    rows: ['.kkkkkkk.', 'kgggGgggk', '.kkgggkk.', '...kTk...', '....T....', '...T.T...', '...T.....'],
+    palette: { k: '#2a3a18', g: '#7a9a3a', G: '#5f7c2c', T: '#5a3d22' },
   },
 ];
 
@@ -221,4 +254,4 @@ export const ICONS: Readonly<Record<'wood' | 'gold' | 'copper' | 'iron' | 'food'
   },
 };
 
-export const ALL_SPRITES: readonly SpriteDef[] = [...UNIT_SPRITES, SHIP, BARGE, ...TREES, ...Object.values(ICONS)];
+export const ALL_SPRITES: readonly SpriteDef[] = [...UNIT_SPRITES, SHIP, BARGE, TRADER, ...TREES, ...Object.values(ICONS)];

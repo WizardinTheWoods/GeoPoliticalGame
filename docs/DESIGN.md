@@ -80,31 +80,65 @@ optimizer.
 Time: real time with **pause and speed controls** (1×/2×/4×). A match lasts about 30–90 min.
 
 ### 2.2 Geography (the foundation)
-Map generation goes: heightmap → temperature (latitude + altitude) → moisture → rivers → **biome**.
+Map generation runs **once** (about 100 ms) and goes: elevation → ocean and landform →
+lakes → rivers → temperature (latitude + altitude) → moisture → **biome** → forest cover →
+deposits → fertility. All of it is stored per hex, so world richness costs memory, not CPU
+per tick (see ARCHITECTURE.md §7 for the fields).
 
 Tiles are **pointy-top hexes** (axial math, odd-r offset storage; Red Blob Games hex guide).
 
-**Tile types** (implemented in M0, `src/sim/terrain.ts`):
+A hex has **three independent layers**:
+
+1. **Landform or water** (`terrain`):
 
 | Type | Water | Notes |
 |---|---|---|
 | Ocean | **salt** | sea ships only |
 | Lake | **fresh** | irrigates its neighbours; river barges |
-| River | **fresh** | full water hexes, for now drawn like lakes (prettier later) |
-| Canal | **fresh** | **built** on land next to fresh water. It irrigates dry neighbours, so a desert becomes farmable, and it extends river navigation. |
-| Grassland | — | fertile; can carry **forest cover** |
-| Desert | — | fertility ≈ 0, or 0.55 when next to fresh water ("irrigated") |
-| Foothills | — | middling fertility; copper and iron |
-| Mountain | — | no farming; iron, copper, gold; impassable to wagons |
+| River | **fresh** | full water hexes, drawn like lakes for now (prettier later). Fordable by land movers at cost 3. |
+| Canal | **fresh** | **built** on flat land or hills next to fresh water. It keeps the biome underneath, irrigates arid neighbours, and extends river navigation. |
+| Flat | — | fertility ×1, movement ×1 |
+| Hills | — | fertility ×0.7, movement ×1.6; copper and iron |
+| Mountain | — | no farming, impassable to traders; iron, copper, gold; snow-capped when cold |
 
-Each hex stores:
-- `terrain`
-- `ground` (the land under a canal)
-- `elevation`, `moisture`
-- **`fertility`** (0–1): soil quality plus a fresh-water bonus. Salt water gives no bonus.
-- `forest` density (0–3)
-- mineral `deposit`
-- later, `development`
+2. **Biome**: climate and vegetation, from **temperature × moisture**. It uses the 13 biomes
+   and the lookup matrix of Azgaar's Fantasy Map Generator (MIT, credited in `terrain.ts`):
+   hot and cold desert, savanna, grassland, tropical seasonal forest, temperate deciduous
+   forest, tropical and temperate rainforest, taiga, tundra, glacier, wetland. The biome
+   sets base fertility, movement cost, tree type and tile art.
+   - Temperature ≈ 28 − 0.0078·lat² °C. This is a fit to Earth's annual means. The map spans
+     62°N to 8°N by default, and altitude makes it colder.
+3. **Features**: forest cover (0–3, from the biome, patchy) and mineral deposits.
+
+**What can be collected** on a hex is derived from the layers:
+- food, if fertility ≥ 0.2
+- wood, if it has forest cover
+- copper, iron or gold, if it has a deposit
+
+The hover panel shows this.
+
+**Forest** is per-hex *cover* drawn as a tree overlay, **not entities**. With tens of
+thousands of forested hexes, trees as entities would cost a lot and add nothing. Individual
+trees can appear later as cosmetic sprites, the same way crowds do (§3.3).
+
+#### What we take from Azgaar's generator (one-time cost, no per-tick cost)
+Azgaar's generator is the reference for depth. It lags on zoom because it draws every layer
+as SVG paths (it injects path markup via `innerHTML`), so the browser re-rasterises all that
+vector geometry when you zoom or pan; its own Q&A says performance depends on the number of
+visible elements. We keep its *generation* ideas and render to cached bitmaps instead.
+
+| Azgaar feature | Status here | Notes |
+|---|---|---|
+| Biomes from temperature × precipitation | **Done** | Its matrix and names; our own fertility, cost and art |
+| Habitability per biome | **Done** as fertility | Feeds population in M1 |
+| Movement cost per biome | **Done** | Used by land pathfinding |
+| Rivers with flux and width, river-fed moisture | Partial | Rivers raise nearby moisture. Flux, width and prettier rivers are next. |
+| Provinces / states / cultures | **Next (M1)** as regions | Hex clusters for the economy and AI |
+| Burgs (settlements) placed by habitability | **Next (M1)** | Starting settlements per race |
+| Routes between burgs | Later (M4) | Become roads and trade routes |
+| Names (culture-based generator) | Later | Cheap, adds a lot of flavour |
+| Markers / points of interest | Later | Ruins, mines, landmarks: one-time data |
+| Heraldry, religions, 3D view, map editors, export | Skip | Not needed for the game |
 
 **Forest** is per-hex *cover* drawn as a tree overlay, **not entities**. With tens of
 thousands of forested hexes, trees as entities would cost a lot and add nothing. Individual
@@ -190,15 +224,20 @@ benchmark in §3.6 shows class instances are as fast as raw arrays at that scale
 ### 2.4c Seafaring (very important)
 - **Water hexes have a water kind: `fresh` or `salt`.** It decides fertility (only fresh
   water irrigates) and navigation (which boat types may enter).
-- **All vehicles share one base**: `health`, `maxHealth`, and `cargoCapacity` in **CU**.
-  Damage slows a vehicle, down to a minimum of half speed. Wagons, boats, and later trains
-  are subclasses that only decide *where* they can go. Implemented in `src/sim/vehicles.ts`:
+- **Every mover shares one base** (`MoverType`): `health`, `maxHealth`, and
+  `cargoCapacity` in **CU**. Damage slows a mover, down to a minimum of half speed. Traders,
+  boats, and later settlers, armies, wagons and trains are subclasses that only decide
+  *where* they can go and what each hex costs. Implemented in `src/sim/movers.ts`:
 
-| Vehicle | Water | Health | Capacity (CU) | Speed (hex/s) |
+| Mover | Travels on | Health | Capacity (CU) | Speed (hex/s, cost-1 terrain) |
 |---|---|---|---|---|
-| River barge | fresh (rivers, lakes, canals) | 40 | 20 | 1.2 |
-| Cog | salt (ocean) | 100 | 100 | 2.0 |
-| Wagon | land (not mountains) | 30 | 10 | 1.0 |
+| **Trader** | land; fords rivers and canals; not mountains or glacier | 25 | **40** | 1.5 |
+| River barge | fresh water (rivers, lakes, canals) | 40 | **120** | 1.2 |
+| Cog | salt water (ocean) | 100 | **300** | 2.0 |
+
+  Traders carry a lot for a land unit and ships carry far more, which is the reason to build
+  ports and canals. People and soldiers will get a small capacity (a few CU) when they arrive.
+  The wagon of §2.4b comes back with roads as a land mover that is faster on road edges.
 
 - **Boats pathfind** with A* over hexes they are allowed to enter. Water is split into
   **connected bodies** (fresh and salt are kept separate), so an unreachable destination is
@@ -261,7 +300,7 @@ architecture keeps multiplayer possible (deterministic sim, see §3.1).
 ```
 ┌─────────────── Main thread ────────────────┐       ┌────────── Web Worker ──────────┐
 │  Renderer (PixiJS/WebGL)                   │ snap- │  SIMULATION (pure TS, no DOM)  │
-│   - tile ownership/biome textures (dirty   │ shots │   fixed tick (10 Hz)           │
+│   - tile ownership/biome textures (dirty   │ shots │   fixed tick (10 ms, set by    │
 │     rects only)                            │◀──────│   seeded RNG → deterministic   │
 │   - army/hero sprites (interpolated)       │       │   typed-array tile fields      │
 │   - cosmetic soldier crowds (§3.3)         │       │   ECS for entities             │
@@ -325,6 +364,15 @@ This is the trick that keeps WorldBox flavor at OpenFront scale:
 
 ### 3.4 Tick pipeline (fixed order, deterministic)
 
+**One clock.** The sim runs in fixed ticks of `tickMs` (default **10 ms**, adjustable). A
+fixed-timestep accumulator in `SimHost` runs as many whole ticks as real time × speed allows,
+then posts one snapshot. Everything happens inside a tick, in this order, as *systems* over
+plain entity data. No entity runs its own loop, so 1,000 traders cost one pass over 1,000
+records, not 1,000 independent movement streams. Interactions go through shared per-hex
+indexes and queues rather than entity-to-entity calls. Slow-changing systems (AI, growth) run
+on a **cadence** (every N ticks), not every tick. Implemented today: routing and movement
+(ARCHITECTURE.md §5–6).
+
 ```
 1. applyCommands        (player + AI queued commands)
 2. ai.strategic/operational (on cadence)
@@ -378,8 +426,10 @@ guides only. Real per-entity logic costs more.
 | **One A\*** on a 1024×512 hex map, ~300-hex path, 20% obstacles (~9k nodes expanded) | **6.3 ms** |
 | Full-map BFS flow field (512k hexes) | 29 ms |
 
-**Budget**: the tick is 10 Hz, and at 4× speed that leaves about 25 ms per tick. The sim
-runs in a worker, so a slow tick slows the game down but never freezes rendering.
+**Budget**: at 10 ms ticks and 4× speed, the sim runs 400 ticks a second, so a tick must
+average **under 2.5 ms**. Today it takes about 0.05 ms. Per-tick systems scale with entity
+count, and anything heavier runs on a cadence. The sim runs in a worker, so a slow tick slows
+the game clock (the host drops backlog instead of spiralling) but never freezes rendering.
 
 **What this means:**
 1. **The number of entities is not the limit. The work each entity does is.** Iterating
@@ -437,7 +487,15 @@ hexes)**, profile, then scale up.
    - sprite sheet (peoples, tiles, vehicles)
    - boats pathfinding in the sim worker
 
-   Still to do in M0: regions, and temperature/latitude biomes.
+   Second slice done:
+   - climate and biomes (13, Azgaar matrix) with landform layers
+   - smooth canals
+   - traders, and cargo capacity on every mover
+   - 10 ms fixed-step clock with pause and speeds
+   - zoom level box (1–100)
+   - single-file build and Pages deploy
+
+   Still to do in M0: regions (moving to M1).
 2. **M1 Life**: one faction, settlements, logistic growth, the pop/s UI with breakdown tooltip.
 3. **M2 Expansion**: OpenFront-style claiming of neutral land with troops, multiple
    factions, simple aggregate combat.
@@ -458,7 +516,10 @@ hexes)**, profile, then scale up.
 | Map size | TBD by profiling. Start at 512×256 (the current default is 192×128 while the art is reviewed). |
 | Rendering | **Canvas 2D (works without a GPU)**. WebGL is an optional later backend. |
 | Water | Hexes are **fresh or salt**. Rivers and lakes are fresh water hexes. **Canals** are built fresh water that irrigates. |
-| Vehicles | One base with **health + cargo capacity (CU)**. Boats pathfind. Trade routes form when the trade lever is on. |
+| Movers | One base with **health + cargo capacity (CU)**: trader 40, barge 120, cog 300. All pathfind. Trade routes form when the trade lever is on. |
+| Sim clock | **Fixed 10 ms tick** (adjustable), one clock, systems run in order. No per-entity loops. |
+| World data | Landform + biome (Azgaar-style matrix) + features, generated once. Rich data, no per-tick cost. |
+| Zoom | Wheel ≈ 30% per notch, or type a whole-number level 1–100. |
 | Order of work | **Core systems before politics.** Political capital and stability come after the core loop. |
 
 Still open: how political capital is earned, and how stability works (deferred until after the core loop).

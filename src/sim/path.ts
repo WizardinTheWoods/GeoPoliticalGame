@@ -44,7 +44,8 @@ export class PathFinder {
    * Returns the hex indices from start to goal inclusive, or null if unreachable.
    * `cost(i)` is the cost of entering hex i (>= 1 keeps the heuristic admissible).
    */
-  find(start: number, goal: number, passable: (i: number) => boolean, cost: (i: number) => number = () => 1): number[] | null {
+  find(start: number, goal: number, passable: (i: number) => boolean, cost: (i: number) => number = () => 1,
+    canStep: (i: number, d: number, j: number) => boolean = () => true): number[] | null {
     const { g, came, seen, closed, heapIdx, heapF } = this;
     const nbr = this.world.nbr;
     const s = ++this.stamp;
@@ -90,7 +91,7 @@ export class PathFinder {
       }
       for (let d = 0; d < 6; d++) {
         const j = nbr[i * 6 + d];
-        if (j < 0 || closed[j] === s || !passable(j)) continue;
+        if (j < 0 || closed[j] === s || !passable(j) || !canStep(i, d, j)) continue;
         const ng = g[i] + cost(j);
         if (seen[j] !== s || ng < g[j]) {
           seen[j] = s; g[j] = ng; came[j] = i;

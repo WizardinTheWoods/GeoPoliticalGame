@@ -1,7 +1,7 @@
-import { BARGE, ICONS, SHIP, TREES, UNIT_SPRITES, type SpriteDef } from '../render/sprites/defs';
+import { BARGE, ICONS, SHIP, TRADER, TREES, UNIT_SPRITES, type SpriteDef } from '../render/sprites/defs';
 import { makeSprite } from '../render/sprites/pixel';
 import type { Atlas } from '../render/sprites/tiles';
-import { T, TERRAIN } from '../sim/terrain';
+import { B, BIOMES } from '../sim/terrain';
 
 /** Overlay listing every sprite at a readable scale, for reviewing the art. */
 export function buildGallery(root: HTMLElement, atlas: Atlas) {
@@ -23,42 +23,50 @@ export function buildGallery(root: HTMLElement, atlas: Atlas) {
     grid.append(c);
   };
   const sprite = (grid: HTMLElement, d: SpriteDef, scale: number) => cell(grid, makeSprite(d, scale), d.label);
-  const scaled = (src: HTMLCanvasElement, scale: number) => {
+  const compose = (layers: HTMLCanvasElement[], scale = 3) => {
     const c = document.createElement('canvas');
-    c.width = src.width * scale; c.height = src.height * scale;
+    c.width = 28 * scale; c.height = 32 * scale;
     const x = c.getContext('2d')!;
     x.imageSmoothingEnabled = false;
-    x.drawImage(src, 0, 0, c.width, c.height);
+    for (const l of layers) x.drawImage(l, 0, 0, c.width, c.height);
     return c;
   };
 
   const people = section('Peoples');
   for (const d of UNIT_SPRITES) sprite(people, d, 5);
 
-  const tiles = section('Tiles (hex, 28×32 px)');
-  for (const id of Object.values(T)) {
-    if (id === T.CANAL) continue;
-    cell(tiles, scaled(atlas.terrain[id][0], 3), TERRAIN[id].name + (id === T.LAKE || id === T.RIVER ? ' (fresh)' : id === T.OCEAN ? ' (salt)' : ''));
+  const biomes = section('Biomes (flat land; trees show forest cover)');
+  for (const b of BIOMES) {
+    if (b.id === B.MARINE) continue;
+    const layers = [atlas.biome[b.id][0]];
+    if (b.tree !== 'none') {
+      const tree = atlas.trees[b.tree];
+      const t = document.createElement('canvas');
+      t.width = 28; t.height = 32;
+      const tx = t.getContext('2d')!;
+      [[4, 9], [15, 6], [12, 18]].forEach(([x, y]) => tx.drawImage(tree, x, y));
+      layers.push(t);
+    }
+    cell(biomes, compose(layers), b.name);
   }
-  cell(tiles, scaled(atlas.irrigatedDesert[0], 3), 'Irrigated desert');
-  // A canal shown as one rotated half-segment per connection. Here it links E, NW and SW.
-  const canal = document.createElement('canvas');
-  canal.width = 28; canal.height = 32;
-  const cx = canal.getContext('2d')!;
-  cx.drawImage(atlas.terrain[T.DESERT][0], 0, 0);
-  for (const d of [0, 2, 4]) cx.drawImage(atlas.canalSeg[d], 0, 0);
-  cx.drawImage(atlas.canalHub, 0, 0);
-  cell(tiles, scaled(canal, 3), 'Canal (E, NW, SW)');
-  const forest = document.createElement('canvas');
-  forest.width = 28; forest.height = 32;
-  const fx = forest.getContext('2d')!;
-  fx.drawImage(atlas.terrain[T.GRASSLAND][1], 0, 0);
-  [[4, 9], [15, 6], [9, 15], [17, 15], [12, 21]].forEach(([x, y], k) => fx.drawImage(atlas.trees[k % 2], x, y));
-  cell(tiles, scaled(forest, 3), 'Grassland + forest overlay');
 
-  const vehicles = section('Vehicles');
-  sprite(vehicles, SHIP, 4);
-  sprite(vehicles, BARGE, 4);
+  const forms = section('Water and landforms');
+  cell(forms, compose([atlas.ocean[0]]), 'Ocean (salt)');
+  cell(forms, compose([atlas.fresh[0]]), 'Lake / river (fresh)');
+  cell(forms, compose([atlas.biome[B.GRASSLAND][1], atlas.hills[0]]), 'Hills (on grassland)');
+  cell(forms, compose([atlas.biome[B.HOT_DESERT][1], atlas.hills[1]]), 'Hills (on desert)');
+  cell(forms, compose([atlas.mountain[0][0]]), 'Mountain');
+  cell(forms, compose([atlas.mountain[1][0]]), 'Mountain (cold)');
+  cell(forms, compose([atlas.irrigated[B.HOT_DESERT][0]]), 'Irrigated desert');
+  // Canal masks: bit d set = connected toward direction d (0 E, 1 NE, 2 NW, 3 W, 4 SW, 5 SE).
+  cell(forms, compose([atlas.biome[B.HOT_DESERT][2], atlas.canal[0b001001]]), 'Canal, straight (E–W)');
+  cell(forms, compose([atlas.biome[B.HOT_DESERT][2], atlas.canal[0b010101]]), 'Canal, junction (E, NW, SW)');
+  cell(forms, compose([atlas.biome[B.GRASSLAND][2], atlas.canal[0b100010]]), 'Canal, bend (NE–SE)');
+
+  const movers = section('Movers (all have health and cargo capacity)');
+  sprite(movers, TRADER, 5);
+  sprite(movers, BARGE, 4);
+  sprite(movers, SHIP, 4);
   const misc = section('Trees and resources');
   for (const d of TREES) sprite(misc, d, 5);
   for (const d of Object.values(ICONS)) sprite(misc, d, 4);

@@ -1,18 +1,26 @@
+// App entry: wires the sim link, renderer, camera and UI together. Owns no game rules.
 import { Camera } from './render/camera';
 import { HEX_H, HEX_W, hexX, hexY, pixelToHex } from './render/hexgeom';
-import { MapRenderer, type VehicleFrame } from './render/renderer';
+import { MapRenderer, type MoverFrame } from './render/renderer';
 import { buildAtlas } from './render/sprites/tiles';
 import { WorldView } from './render/worldView';
+import { MOVER_KEYS, MOVER_TYPES } from './sim/movers';
 import type { FromWorker, ToWorker } from './sim/protocol';
+import { DEFAULT_TICK_MS, MOVER_STRIDE } from './sim/sim';
+import { BIOMES, DEPOSIT_RESOURCE, T, TERRAIN, WATER_NAMES, collectable, isLand } from './sim/terrain';
 import { startSim, type SimLink } from './simLink';
-import { DEPOSIT_RESOURCE, T, TERRAIN, WATER_NAMES, isLand } from './sim/terrain';
 import { buildGallery } from './ui/gallery';
-import { TopBar, type Tool } from './ui/topbar';
+import { SPEEDS, TopBar, type Tool } from './ui/topbar';
 
 const params = new URLSearchParams(location.search);
-const seed = Number(params.get('seed') ?? 1337);
-const mapW = Number(params.get('w') ?? 192);
-const mapH = Number(params.get('h') ?? 128);
+const intParam = (k: string, def: number, lo: number, hi: number) => {
+  const v = Number(params.get(k));
+  return Number.isInteger(v) && v >= lo && v <= hi && params.has(k) ? v : def;
+};
+const seed = intParam('seed', 1337, 0, 2 ** 31);
+const mapW = intParam('w', 192, 16, 1024);
+const mapH = intParam('h', 128, 16, 1024);
+const tickMs = intParam('tick', DEFAULT_TICK_MS, 1, 1000);
 
 const canvas = document.getElementById('map') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d', { alpha: false })!;
@@ -20,6 +28,7 @@ const info = document.getElementById('info')!;
 const toast = document.getElementById('toast')!;
 const galleryEl = document.getElementById('gallery')!;
 const status = document.getElementById('status')!;
+const perf = document.getElementById('perf')!;
 
 const atlas = buildAtlas();
 buildGallery(galleryEl.querySelector('.gallery-body') as HTMLElement, atlas);
@@ -28,17 +37,10 @@ galleryEl.querySelector('.close')!.addEventListener('click', () => galleryEl.cla
 const cam = new Camera();
 let view: WorldView | null = null;
 let renderer: MapRenderer | null = null;
-let vehicles: VehicleFrame | null = null;
+let movers: MoverFrame | null = null;
 let tool: Tool = 'inspect';
-let lastStepMs = 0;
-
-const topbar = new TopBar(document.getElementById('topbar')!, {
-  onTool: (t) => { tool = t; canvas.style.cursor = t === 'canal' ? 'crosshair' : 'default'; },
-  onFertility: (on) => renderer?.setFertilityOverlay(on),
-  onGallery: () => galleryEl.classList.toggle('hidden'),
-});
-
 let link: SimLink | null = null;
+let lastTick: Extract<FromWorker, { type: 'tick' }> | null = null;
 const send = (m: ToWorker) => link?.send(m);
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -48,6 +50,15 @@ function showToast(text: string) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.remove('show'), 2500);
 }
+
+const topbar = new TopBar(document.getElementById('topbar')!, {
+  onTool: (t) => { tool = t; canvas.style.cursor = t === 'canal' ? 'crosshair' : 'default'; },
+  onFertility: (on) => renderer?.setFertilityOverlay(on),
+  onGallery: () => galleryEl.classList.toggle('hidden'),
+  onZoomLevel: (level) => cam.setLevelAt(canvas.clientWidth / 2, canvas.clientHeight / 2, level),
+  onSpeed: (speed) => send({ type: 'clock', speed }),
+  onError: showToast,
+});
 
 function onSimMessage(m: FromWorker) {
   switch (m.type) {
@@ -61,8 +72,7 @@ function onSimMessage(m: FromWorker) {
       for (let i = 0; i < view.n; i++) {
         if (view.terrain[i] !== T.RIVER) continue;
         const dc = (i % view.w) - view.w / 2, dr = ((i / view.w) | 0) - view.h / 2;
-        const d = dc * dc + dr * dr;
-        if (d < best) { best = d; target = i; }
+        if (dc * dc + dr * dr < best) { best = dc * dc + dr * dr; target = i; }
       }
       const c = target % view.w, r = (target / view.w) | 0;
       cam.zoom = 2;
@@ -71,9 +81,9 @@ function onSimMessage(m: FromWorker) {
       break;
     }
     case 'tick':
-      vehicles = { data: m.vehicles, receivedAt: performance.now() };
+      movers = { data: m.movers, receivedAt: performance.now() };
+      lastTick = m;
       topbar.setStock(m.stock);
-      lastStepMs = m.stepMs;
       break;
     case 'hexes':
       view?.apply(m);
@@ -85,8 +95,9 @@ function onSimMessage(m: FromWorker) {
       break;
   }
 }
-void startSim({ type: 'init', seed, w: mapW, h: mapH }, onSimMessage).then((l) => {
+void startSim({ type: 'init', seed, w: mapW, h: mapH, tickMs }, onSimMessage).then((l) => {
   link = l;
+  send({ type: 'clock', speed: topbar.speed });
   if (l.mode === 'main-thread') console.info('Web Workers unavailable: running the sim on the main thread.');
 });
 
@@ -100,20 +111,38 @@ function hexUnderMouse(): number {
   return pixelToHex(wx, wy, view.w, view.h);
 }
 
+function moversAt(i: number): string[] {
+  if (!movers) return [];
+  const out: string[] = [];
+  const d = movers.data;
+  for (let k = 0; k < d.length; k += MOVER_STRIDE) {
+    if (d[k + 1] !== i) continue;
+    out.push(`${MOVER_TYPES[MOVER_KEYS[d[k]]].name} ${d[k + 5]}/${d[k + 6]} CU`);
+  }
+  return out;
+}
+
 function updateInfo() {
   if (!view || !renderer) return;
   const i = renderer.hover;
-  if (i < 0) { info.textContent = 'Drag to pan · wheel to zoom · WASD/arrows'; return; }
+  if (i < 0) { info.textContent = 'Drag or WASD to pan · wheel or zoom box to zoom · hover a hex to inspect'; return; }
   const t = view.terrain[i];
   const def = TERRAIN[t];
-  const parts = [`(${i % view.w}, ${(i / view.w) | 0})`, def.name];
-  if (def.water) parts.push(`${WATER_NAMES[def.water]} water`);
-  if (t === T.CANAL) parts.push(`dug through ${TERRAIN[view.ground[i]].name.toLowerCase()}`);
-  if (isLand(t)) parts.push(`fertility ${view.fertility[i].toFixed(2)}`);
-  if (t === T.DESERT && view.fertility[i] > 0.3) parts.push('irrigated');
+  const parts = [`(${i % view.w}, ${(i / view.w) | 0})`];
+  if (t === T.OCEAN || t === T.LAKE || t === T.RIVER) parts.push(`${def.name} · ${WATER_NAMES[def.water]} water`);
+  else {
+    const landform = t === T.CANAL ? view.ground[i] : t;
+    parts.push(`${BIOMES[view.biome[i]].name} · ${TERRAIN[landform].name.toLowerCase()}`);
+    if (t === T.CANAL) parts.push('canal (fresh water)');
+  }
+  parts.push(`${view.temperature[i]} °C`);
+  if (isLand(t)) parts.push(`fertility ${view.fertility[i].toFixed(2)}${BIOMES[view.biome[i]].arid && view.fertility[i] > 0.3 ? ' (irrigated)' : ''}`);
   if (view.forest[i]) parts.push(`forest ${'▮'.repeat(view.forest[i])}`);
   const dep = DEPOSIT_RESOURCE[view.deposit[i]];
   if (dep) parts.push(`${dep} deposit`);
+  const can = collectable(t, view.fertility[i], view.forest[i], view.deposit[i]);
+  if (can.length) parts.push(`collect: ${can.join(', ')}`);
+  parts.push(...moversAt(i));
   info.textContent = parts.join(' · ');
 }
 
@@ -138,19 +167,27 @@ canvas.addEventListener('pointerup', () => {
   drag = null;
 });
 canvas.addEventListener('pointerleave', () => { if (renderer) { renderer.hover = -1; updateInfo(); } });
+// One mouse-wheel notch (deltaY ≈ 100) zooms by about 30%, i.e. about 6 zoom levels.
+const WHEEL_ZOOM_PER_PIXEL = Math.log(1.3) / 100;
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  cam.zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0015));
+  const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY; // lines → pixels (Firefox)
+  cam.zoomAt(e.offsetX, e.offsetY, Math.exp(-dy * WHEEL_ZOOM_PER_PIXEL));
 }, { passive: false });
 
 const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement) return;
   const k = e.key.toLowerCase();
   keys.add(k);
   if (k === 'f') topbar.toggleFertility();
   else if (k === 'c') topbar.setTool('canal');
   else if (k === 'escape') topbar.setTool('inspect');
   else if (k === 'g') galleryEl.classList.toggle('hidden');
+  else if (k === ' ') { e.preventDefault(); topbar.setSpeed(topbar.speed === 0 ? 1 : 0); }
+  else if (k >= '0' && k <= '3') topbar.setSpeed(SPEEDS[Number(k)]);
+  else if (k === '=' || k === '+') cam.setLevelAt(canvas.clientWidth / 2, canvas.clientHeight / 2, Math.min(100, cam.level + 5));
+  else if (k === '-') cam.setLevelAt(canvas.clientWidth / 2, canvas.clientHeight / 2, Math.max(1, cam.level - 5));
 });
 window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 
@@ -168,21 +205,27 @@ let fpsAcc = 0, fpsFrames = 0, fps = 0;
 function frame(now: number) {
   const dt = (now - lastT) / 1000;
   lastT = now;
-  const pan = 600 * dt / cam.zoom;
+  const pan = (600 * dt) / cam.zoom;
   if (keys.has('a') || keys.has('arrowleft')) cam.x -= pan;
   if (keys.has('d') || keys.has('arrowright')) cam.x += pan;
   if (keys.has('w') || keys.has('arrowup')) cam.y -= pan;
   if (keys.has('s') || keys.has('arrowdown')) cam.y += pan;
+  topbar.showZoomLevel(cam.level);
   if (renderer) {
     const t0 = performance.now();
-    renderer.draw(ctx, cam, window.devicePixelRatio || 1, vehicles, now);
+    renderer.draw(ctx, cam, window.devicePixelRatio || 1, lastTick?.speed === 0 ? freeze(movers) : movers, now);
     fpsAcc += dt; fpsFrames++;
     if (fpsAcc > 0.5) { fps = fpsFrames / fpsAcc; fpsAcc = 0; fpsFrames = 0; }
     const lf = renderer.lastFrame;
-    document.getElementById('perf')!.textContent =
-      `${fps.toFixed(0)} fps · draw ${(performance.now() - t0).toFixed(1)} ms · ` +
-      `${lf.overview ? 'overview' : `${lf.chunksDrawn} chunks`} · sim tick ${lastStepMs.toFixed(2)} ms · zoom ${cam.zoom.toFixed(2)}`;
+    const clock = lastTick
+      ? `tick ${lastTick.tick} @ ${lastTick.tickMs} ms · ${lastTick.speed ? `${lastTick.speed}×` : 'paused'} · sim ${lastTick.stepMs.toFixed(3)} ms/tick`
+      : 'starting sim…';
+    perf.textContent = `${fps.toFixed(0)} fps · draw ${(performance.now() - t0).toFixed(1)} ms · ${lf.overview ? 'overview' : `${lf.chunksDrawn} chunks`} · ${clock}`;
   }
   requestAnimationFrame(frame);
+}
+/** While paused, stop extrapolating mover positions. */
+function freeze(f: MoverFrame | null): MoverFrame | null {
+  return f ? { data: f.data, receivedAt: performance.now() } : null;
 }
 requestAnimationFrame(frame);

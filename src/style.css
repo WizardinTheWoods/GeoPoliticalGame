@@ -22,7 +22,15 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
 .res .icon { image-rendering: pixelated; }
 .res-name { color: var(--muted); }
 .res-val { font-weight: 700; min-width: 3ch; }
-.tools { display: flex; gap: 6px; }
+.tools { display: flex; gap: 12px; align-items: center; }
+.tools .group { display: flex; gap: 4px; align-items: center; }
+label.zoom { font-size: 12px; color: var(--muted); }
+#zoom-level {
+  font: inherit; font-size: 12px; width: 4ch; text-align: center; color: var(--text);
+  background: #1c2a3c; border: 1px solid var(--line); border-radius: 4px; padding: 5px 4px;
+}
+#zoom-level:focus { outline: none; border-color: var(--accent); }
+#zoom-level.invalid { border-color: #d05050; background: #3a1c1c; }
 button {
   font: inherit; font-size: 12px; color: var(--text); background: #1c2a3c;
   border: 1px solid var(--line); border-radius: 4px; padding: 5px 9px; cursor: pointer;
@@ -50,6 +58,9 @@ button.active { background: #3a3220; border-color: var(--accent); color: var(--a
 figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px; background: #121c28; border: 1px solid var(--line); border-radius: 4px; min-width: 96px; }
 figcaption { font-size: 11px; color: var(--muted); text-align: center; max-width: 120px; }
 canvas.pixel { image-rendering: pixelated; }
+@media (max-width: 1100px) {
+  .res-name { display: none; }
+}
 @media (max-width: 760px) {
   .res-name { display: none; }
   .resources { gap: 10px; }

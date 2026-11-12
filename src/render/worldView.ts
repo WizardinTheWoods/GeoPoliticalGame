@@ -9,15 +9,19 @@ export class WorldView {
   readonly seed: number;
   readonly terrain: Uint8Array;
   readonly ground: Uint8Array;
+  readonly biome: Uint8Array;
+  readonly temperature: Int8Array;
   readonly fertility: Float32Array;
   readonly forest: Uint8Array;
   readonly deposit: Uint8Array;
+  readonly canalLinks: Uint8Array;
   readonly nbr: Int32Array;
 
   constructor(m: WorldMessage) {
     this.w = m.w; this.h = m.h; this.n = m.w * m.h; this.seed = m.seed;
-    this.terrain = m.terrain; this.ground = m.ground; this.fertility = m.fertility;
-    this.forest = m.forest; this.deposit = m.deposit;
+    this.terrain = m.terrain; this.ground = m.ground; this.biome = m.biome; this.temperature = m.temperature;
+    this.fertility = m.fertility;
+    this.forest = m.forest; this.deposit = m.deposit; this.canalLinks = m.canalLinks;
     this.nbr = buildNeighbors(m.w, m.h);
   }
 
@@ -28,6 +32,7 @@ export class WorldView {
       this.fertility[i] = u.fertility[k];
       this.forest[i] = u.forest[k];
       this.deposit[i] = u.deposit[k];
+      this.canalLinks[i] = u.canalLinks[k];
     });
   }
 }

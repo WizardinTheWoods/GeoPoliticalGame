@@ -1,39 +1,74 @@
-import { Simulation, TICK_SECONDS } from './sim';
+import { Simulation } from './sim';
 import type { FromWorker, ToWorker } from './protocol';
 
+/** How often the host wakes up to run due ticks (ms). Independent of the tick length. */
+const PUMP_MS = 16;
+/** Most ticks run per wake-up. If the sim falls further behind, it slows down instead of spiralling. */
+const MAX_TICKS_PER_PUMP = 250;
+
 /**
- * Runs a Simulation and speaks the worker protocol. The same host runs inside a Web Worker
- * (normal case) or on the main thread (fallback when a browser or page blocks workers).
+ * Owns the sim clock and speaks the worker protocol. Runs inside a Web Worker (normal case)
+ * or on the main thread (fallback when workers are blocked).
+ *
+ * Fixed-timestep clock: real elapsed time x speed is added to an accumulator, and the sim
+ * steps in whole ticks of `tickMs` while the accumulator holds one. Timer jitter therefore
+ * never changes what a tick does, only how many run per wake-up. One snapshot is posted per
+ * wake-up, not per tick, so a 10 ms tick doesn't mean 100 messages a second.
  */
 export class SimHost {
   private sim: Simulation | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
+  private speed = 1;
+  private acc = 0;
+  private last = 0;
 
   constructor(private readonly post: (msg: FromWorker, transfer?: Transferable[]) => void) {}
 
   handle(msg: ToWorker) {
-    if (msg.type === 'init') this.init(msg.seed, msg.w, msg.h);
+    if (msg.type === 'init') this.init(msg.seed, msg.w, msg.h, msg.tickMs);
     else if (msg.type === 'cmd') this.command(msg.cmd);
+    else if (msg.type === 'clock') this.speed = Math.max(0, Math.min(16, msg.speed));
   }
 
-  private init(seed: number, w: number, h: number) {
+  private init(seed: number, w: number, h: number, tickMs: number) {
     if (this.timer) clearInterval(this.timer);
     const t0 = performance.now();
-    const sim = (this.sim = new Simulation(seed, w, h));
+    const sim = (this.sim = new Simulation(seed, w, h, tickMs));
     const genMs = performance.now() - t0;
     const world = sim.world;
     const out = {
-      terrain: world.terrain.slice(), ground: world.ground.slice(), fertility: world.fertility.slice(),
-      forest: world.forest.slice(), deposit: world.deposit.slice(),
+      terrain: world.terrain.slice(), ground: world.ground.slice(), biome: world.biome.slice(),
+      temperature: Int8Array.from(world.temperature, (t) => Math.round(t)),
+      fertility: world.fertility.slice(), forest: world.forest.slice(), deposit: world.deposit.slice(),
+      canalLinks: world.canalLinks.slice(),
     };
     this.post({ type: 'world', seed, w: world.w, h: world.h, genMs, ...out },
-      [out.terrain.buffer, out.ground.buffer, out.fertility.buffer, out.forest.buffer, out.deposit.buffer]);
-    this.timer = setInterval(() => {
-      const s0 = performance.now();
+      [out.terrain.buffer, out.ground.buffer, out.biome.buffer, out.temperature.buffer,
+        out.fertility.buffer, out.forest.buffer, out.deposit.buffer, out.canalLinks.buffer]);
+    this.acc = 0;
+    this.last = performance.now();
+    this.timer = setInterval(() => this.pump(), PUMP_MS);
+  }
+
+  private pump() {
+    const sim = this.sim;
+    if (!sim) return;
+    const now = performance.now();
+    this.acc += (now - this.last) * this.speed;
+    this.last = now;
+    let batch = 0;
+    const s0 = performance.now();
+    while (this.acc >= sim.tickMs && batch < MAX_TICKS_PER_PUMP) {
       sim.step();
-      const vehicles = sim.vehicleSnapshot();
-      this.post({ type: 'tick', tick: sim.tick, stock: { ...sim.stock }, vehicles, stepMs: performance.now() - s0 }, [vehicles.buffer]);
-    }, TICK_SECONDS * 1000);
+      this.acc -= sim.tickMs;
+      batch++;
+    }
+    if (batch === MAX_TICKS_PER_PUMP) this.acc = 0; // behind: drop the backlog rather than spiral
+    const movers = sim.moverSnapshot();
+    this.post({
+      type: 'tick', tick: sim.tick, tickMs: sim.tickMs, speed: this.speed, stock: { ...sim.stock }, movers,
+      stepMs: batch ? (performance.now() - s0) / batch : 0, batch,
+    }, [movers.buffer]);
   }
 
   private command(cmd: Parameters<Simulation['apply']>[0]) {
@@ -46,6 +81,7 @@ export class SimHost {
     this.post({
       type: 'hexes', idx,
       terrain: pickU8(w.terrain), ground: pickU8(w.ground), forest: pickU8(w.forest), deposit: pickU8(w.deposit),
+      canalLinks: pickU8(w.canalLinks),
       fertility: Float32Array.from(idx, (i) => w.fertility[i]),
     });
   }

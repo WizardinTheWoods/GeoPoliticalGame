@@ -1,62 +1,101 @@
 import { generateWorld } from './mapgen';
+import { MOVER_KEYS, MOVER_TYPES, Mover, type MoverType } from './movers';
 import { PathFinder } from './path';
-import { START_STOCK, type Stockpile } from './resources';
-import { mulberry32, type Rng } from './rng';
-import { T, WATER } from './terrain';
-import { VEHICLE_KEYS, VEHICLE_TYPES, Vehicle, type VehicleType } from './vehicles';
-import type { World } from './world';
 import type { Command, CommandResult } from './protocol';
+import { RESOURCES, START_STOCK, type Stockpile } from './resources';
+import { mulberry32, type Rng } from './rng';
+import { opposite } from './hex';
+import { B, T, isFresh } from './terrain';
+import { labelComponents, type Components, type World } from './world';
 
-export const TICK_SECONDS = 0.1; // 10 Hz fixed tick
+/** Default sim tick length. Everything in the sim happens on tick boundaries. */
+export const DEFAULT_TICK_MS = 10;
 export const CANAL_COST: Partial<Stockpile> = { wood: 5, food: 15 };
+/** Floats per mover in the snapshot sent to the renderer. */
+export const MOVER_STRIDE = 7;
 
-/** The whole game state, advanced one fixed tick at a time. Contains no DOM and no wall-clock time. */
+/**
+ * The whole game state, advanced one fixed tick at a time by step(). Contains no DOM and no
+ * wall-clock time: the host decides when to call step(), the sim decides what a tick does.
+ * Same seed + same tick length + same commands at the same ticks = same game.
+ */
 export class Simulation {
   readonly world: World;
   readonly rng: Rng;
   readonly paths: PathFinder;
-  readonly vehicles: Vehicle[] = [];
+  readonly movers: Mover[] = [];
+  readonly dt: number;
   stock: Stockpile = { ...START_STOCK };
   tick = 0;
+  /** Bumped whenever hexes change, so cached reachability is rebuilt. */
+  private mapVersion = 0;
+  private reach = new Map<MoverType, { version: number; comps: Components }>();
+  /** Dig order of each canal hex, so a new canal extends the most recent adjacent one. */
+  private canalSeq = new Map<number, number>();
 
-  constructor(readonly seed: number, w: number, h: number) {
+  constructor(readonly seed: number, w: number, h: number, readonly tickMs = DEFAULT_TICK_MS) {
+    this.dt = tickMs / 1000;
     this.world = generateWorld(seed, w, h);
     this.rng = mulberry32(seed ^ 0x9e3779b9);
     this.paths = new PathFinder(this.world);
-    this.spawnDemoBoats();
+    this.spawnDemoMovers();
   }
 
-  private spawn(type: VehicleType, at: number) {
-    this.vehicles.push(new Vehicle(this.vehicles.length, type, at));
+  /** Connected areas a mover type can travel, cached until the map changes. */
+  reachable(type: MoverType): Components {
+    const hit = this.reach.get(type);
+    if (hit && hit.version === this.mapVersion) return hit.comps;
+    const comps = labelComponents(this.world, (i) => type.canEnter(this.world, i), (i, d, j) => type.canStep(this.world, i, d, j));
+    this.reach.set(type, { version: this.mapVersion, comps });
+    return comps;
   }
 
-  /** Demo traffic: a few cogs on the largest sea and barges on the larger fresh-water systems. */
-  private spawnDemoBoats() {
-    const bodies = [...this.world.bodies].sort((a, b) => b.cells.length - a.cells.length);
-    const sea = bodies.find((b) => b.kind === WATER.SALT);
-    if (sea) for (let k = 0; k < 8; k++) this.spawn(VEHICLE_TYPES.ship, sea.cells[Math.floor(this.rng() * sea.cells.length)]);
-    const fresh = bodies.filter((b) => b.kind === WATER.FRESH && b.cells.length >= 8).slice(0, 6);
-    for (const b of fresh) this.spawn(VEHICLE_TYPES.riverBoat, b.cells[Math.floor(this.rng() * b.cells.length)]);
+  private spawn(type: MoverType, at: number): Mover {
+    const m = new Mover(this.movers.length, type, at);
+    this.movers.push(m);
+    return m;
   }
 
-  /** Pick a random destination in the vehicle's water body and route to it. */
-  private route(v: Vehicle) {
-    const body = this.world.bodies[this.world.waterBody[v.at]];
-    if (!body || body.cells.length < 2) return;
-    for (let tries = 0; tries < 5; tries++) {
-      const dest = body.cells[Math.floor(this.rng() * body.cells.length)];
-      if (dest === v.at) continue;
-      const path = this.paths.find(v.at, dest, (i) => v.type.canEnter(this.world, i));
-      if (path && path.length > 1) { v.setPath(path); return; }
+  /** Demo traffic until settlements exist: cogs at sea, barges on rivers, loaded traders on land. */
+  private spawnDemoMovers() {
+    const pick = (cells: number[]) => cells[Math.floor(this.rng() * cells.length)];
+    const largest = (c: Components) => [...c.cells].sort((a, b) => b.length - a.length);
+    const sea = largest(this.reachable(MOVER_TYPES.ship))[0];
+    if (sea) for (let k = 0; k < 8; k++) this.spawn(MOVER_TYPES.ship, pick(sea));
+    for (const body of largest(this.reachable(MOVER_TYPES.riverBoat)).filter((b) => b.length >= 8).slice(0, 6)) {
+      this.spawn(MOVER_TYPES.riverBoat, pick(body));
+    }
+    const land = largest(this.reachable(MOVER_TYPES.trader))[0];
+    if (land) {
+      for (let k = 0; k < 10; k++) {
+        const t = this.spawn(MOVER_TYPES.trader, pick(land));
+        for (const r of RESOURCES) t.load(r, Math.floor(this.rng() * 15));
+      }
     }
   }
 
+  /** Routing system: give idle movers a random reachable destination (until real orders exist). */
+  private routeIdle() {
+    for (const m of this.movers) {
+      if (m.moving) continue;
+      const comps = this.reachable(m.type);
+      const area = comps.cells[comps.label[m.at]];
+      if (!area || area.length < 2) continue;
+      for (let tries = 0; tries < 3; tries++) {
+        const dest = area[Math.floor(this.rng() * area.length)];
+        if (dest === m.at) continue;
+        const path = this.paths.find(m.at, dest, (i) => m.type.canEnter(this.world, i), (i) => m.type.enterCost(this.world, i),
+          (i, d, j) => m.type.canStep(this.world, i, d, j));
+        if (path && path.length > 1) { m.setPath(this.world, path); break; }
+      }
+    }
+  }
+
+  /** One tick. Systems run in a fixed order over plain data; nothing else moves the world. */
   step() {
     this.tick++;
-    for (const v of this.vehicles) {
-      if (!v.moving) this.route(v);
-      v.advance(TICK_SECONDS);
-    }
+    this.routeIdle();
+    for (const m of this.movers) m.advance(this.dt);
   }
 
   apply(cmd: Command): CommandResult {
@@ -69,14 +108,25 @@ export class Simulation {
     const w = this.world;
     if (i < 0 || i >= w.n) return { ok: false, reason: 'Off the map.' };
     const t = w.terrain[i];
-    if (t !== T.GRASSLAND && t !== T.DESERT && t !== T.FOOTHILLS) {
-      return { ok: false, reason: 'Canals can only be dug in grassland, desert or foothills.' };
-    }
+    if (t !== T.FLAT && t !== T.HILLS) return { ok: false, reason: 'Canals can only be dug on flat land or hills.' };
+    if (w.biome[i] === B.GLACIER) return { ok: false, reason: 'Canals cannot be dug through glacier ice.' };
     if (!w.hasFreshNeighbor(i)) return { ok: false, reason: 'A canal must connect to fresh water (river, lake or canal).' };
     for (const [k, v] of Object.entries(CANAL_COST) as [keyof Stockpile, number][]) {
       if (this.stock[k] < v) return { ok: false, reason: `Not enough ${k} (needs ${v}).` };
     }
     for (const [k, v] of Object.entries(CANAL_COST) as [keyof Stockpile, number][]) this.stock[k] -= v;
+    // Link to exactly one parent: the most recently dug adjacent canal, else an adjacent river or lake.
+    let parentDir = -1, bestSeq = -1;
+    for (let d = 0; d < 6; d++) {
+      const j = w.nbr[i * 6 + d];
+      if (j < 0 || !isFresh(w.terrain[j])) continue;
+      const seq = w.terrain[j] === T.CANAL ? (this.canalSeq.get(j) ?? 0) : -0.5;
+      if (seq > bestSeq) { bestSeq = seq; parentDir = d; }
+    }
+    const parent = w.nbr[i * 6 + parentDir];
+    w.canalLinks[i] = 1 << parentDir;
+    if (w.terrain[parent] === T.CANAL) w.canalLinks[parent] |= 1 << opposite(parentDir);
+    this.canalSeq.set(i, this.canalSeq.size + 1);
     w.ground[i] = t;
     w.terrain[i] = T.CANAL;
     w.forest[i] = 0;
@@ -87,19 +137,22 @@ export class Simulation {
       if (j >= 0) dirty.push(j);
     }
     for (const j of dirty) w.computeFertility(j);
-    w.computeWaterBodies();
+    this.mapVersion++;
     return { ok: true, dirty };
   }
 
-  /** Per vehicle: [typeIndex, fromHex, toHex, progress, speed]. */
-  vehicleSnapshot(): Float32Array {
-    const out = new Float32Array(this.vehicles.length * 5);
-    this.vehicles.forEach((v, k) => {
-      out[k * 5] = VEHICLE_KEYS.indexOf(v.type.key as never);
-      out[k * 5 + 1] = v.at;
-      out[k * 5 + 2] = v.next;
-      out[k * 5 + 3] = v.progress;
-      out[k * 5 + 4] = v.moving ? v.effectiveSpeed : 0;
+  /** Per mover: [typeIndex, fromHex, toHex, progress, hexesPerSecond, cargoUsed, cargoCapacity]. */
+  moverSnapshot(): Float32Array {
+    const out = new Float32Array(this.movers.length * MOVER_STRIDE);
+    this.movers.forEach((m, k) => {
+      const o = k * MOVER_STRIDE;
+      out[o] = MOVER_KEYS.indexOf(m.type.key as never);
+      out[o + 1] = m.at;
+      out[o + 2] = m.next;
+      out[o + 3] = m.progress;
+      out[o + 4] = m.segmentSpeed;
+      out[o + 5] = m.cargoUsed;
+      out[o + 6] = m.type.cargoCapacity;
     });
     return out;
   }
