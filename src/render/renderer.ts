@@ -23,6 +23,8 @@ import type { Atlas } from './sprites/tiles';
 import type { WorldView } from './worldView';
 import { RENDER_TUNABLES } from './tunables';
 import { MS } from '../sim/sim';
+import { RACES, racesHostile } from '../sim/factions';
+import { BUILDING_TYPES } from '../sim/buildings';
 
 // Canvas 2D renderer. Works with no GPU (browsers rasterise Canvas 2D on the CPU when there is
 // none). Two kinds of drawing:
@@ -31,7 +33,11 @@ import { MS } from '../sim/sim';
 //    baked once — per-pixel ground (ground.ts), canal channels, then props and buildings with
 //    shadows (scatter.ts) — and re-baked only when one of its hexes changes. Chunks are built
 //    lazily (BUILD_BUDGET per frame) and evicted LRU. Far out, a one-colour-per-hex overview.
-//  * LIVE (every frame): movers, windmill sails, the hex grid when shown, the hover outline.
+//  * LIVE (every frame): movers (with walk frames), windmill sails, wheels and gins, banners,
+//    chimney smoke and forge glow, fires on damaged buildings, burning ruins of destroyed ones,
+//    battle effects (arrows, blade flashes), water glints, bird flocks, the hex grid when
+//    shown, the hover outline.
+//    These effects are render-only and culled to the screen; the sim never sees them.
 //
 // Everything is drawn through ONE world→screen transform so chunk edges meet without seams.
 
@@ -56,6 +62,9 @@ export class MapRenderer {
   readonly ground: GroundContext;
   private readonly buildingsByHex = new Map<number, number[]>();
   private readonly windmills: { x: number; y: number; phase: number }[] = [];
+  /** Chimneys and forges of standing buildings, in world pixels (from the props' smoke/glow points). */
+  private readonly chimneys: { x: number; y: number; phase: number }[] = [];
+  private readonly forges: { x: number; y: number; phase: number }[] = [];
   private readonly wheels: { x: number; y: number; phase: number }[] = [];
   private readonly gins: { x: number; y: number; id: number; phase: number }[] = [];
   /** Draft animals per building id, from the latest sim snapshot (animal sawmills show their ox). */
@@ -64,8 +73,19 @@ export class MapRenderer {
   /** Feed the latest building snapshot (for live animations that depend on building state). */
   setBuildingState(snap: Float32Array) {
     this.animalsById.clear();
-    for (let o = 0; o < snap.length; o += BUILDING_STRIDE) if (snap[o + 7] > 0) this.animalsById.set(snap[o], snap[o + 7]);
+    this.damaged.length = 0;
+    for (let o = 0; o < snap.length; o += BUILDING_STRIDE) {
+      if (snap[o + 7] > 0) this.animalsById.set(snap[o], snap[o + 7]);
+      const spot = this.spotById.get(snap[o]);
+      if (spot) {
+        const frac = snap[o + 4] / spot.maxHealth;
+        if (frac < 0.8) this.damaged.push({ ...spot, frac, id: snap[o] });
+      }
+    }
   }
+  /** Where each building stands (anchor, sprite width and height), for fires when damaged. */
+  private readonly spotById = new Map<number, { x: number; y: number; w: number; h: number; maxHealth: number }>();
+  private readonly damaged: { x: number; y: number; w: number; h: number; frac: number; id: number }[] = [];
   fertilityOverlay = false;
   showGrid = false;
   hover = -1;
@@ -85,14 +105,33 @@ export class MapRenderer {
     const view = this.view, props = this.props;
     this.buildingsByHex.clear();
     this.windmills.length = 0;
+    // Buildings that were standing and are now gone become burning ruins for a while.
+    const before = new Map(this.spotById);
+    this.spotById.clear();
+    this.chimneys.length = 0;
+    this.forges.length = 0;
     this.wheels.length = 0;
     this.gins.length = 0;
     view.buildings.forEach((b, k) => {
       const list = this.buildingsByHex.get(b.hex) ?? [];
       list.push(k);
       this.buildingsByHex.set(b.hex, list);
+      {
+        const prop = buildingProp(props, b.kind, b.variant, view.raceOf(b));
+        {
+          const [ax, ay] = this.buildingAnchor(b);
+          this.spotById.set(b.id, { x: ax - prop.ax + prop.sprite.width / 2, y: ay, w: prop.sprite.width, h: prop.sprite.height - 4, maxHealth: BUILDING_TYPES[b.kind].maxHealth });
+        }
+        if (prop.smoke || prop.glow) {
+          const [ax, ay] = this.buildingAnchor(b);
+          if (prop.smoke) this.chimneys.push({ x: ax - prop.ax + prop.smoke[0] + 1, y: ay - prop.ay + prop.smoke[1], phase: hash2(b.id, 3, 17) });
+          if (prop.glow) this.forges.push({ x: ax - prop.ax + prop.glow[0], y: ay - prop.ay + prop.glow[1], phase: hash2(b.id, 5, 17) * 10 });
+        }
+      }
       if (b.kind === BUILDING.WINDMILL) {
-        const tower = props.windmill[b.variant % props.windmill.length];
+        const race = view.raceOf(b);
+        const towers = race === 'human' ? props.windmill : props.raceWork[race].windmill;
+        const tower = towers[b.variant % towers.length];
         const col = b.hex % view.w, row = (b.hex / view.w) | 0;
         // Slot 0 sits 5 px below the hex centre (scatter.ts SLOTS).
         const ax = hexX(col, row) + HEX_W / 2, ay = hexY(row) + HEX_H / 2 + 5;
@@ -105,7 +144,18 @@ export class MapRenderer {
         else this.gins.push({ x: ax + GIN_OFFSET[0], y: ay + GIN_OFFSET[1], id: b.id, phase: b.variant });
       }
     });
+    const now = performance.now();
+    for (const [id, spot] of before) {
+      if (this.spotById.has(id)) continue;
+      this.ruins.push({ x: spot.x, y: spot.y, w: spot.w, h: spot.h, big: spot.w >= 18, born: now, id });
+    }
+    while (this.ruins.length && now - this.ruins[0].born > MapRenderer.RUIN_MS) this.ruins.shift();
+    if (this.ruins.length > 300) this.ruins.splice(0, this.ruins.length - 300);
   }
+
+  /** Ruins of destroyed buildings (render-only): they burn, then smoulder, then fade out. */
+  private readonly ruins: { x: number; y: number; w: number; h: number; big: boolean; born: number; id: number }[] = [];
+  private static readonly RUIN_MS = 40000;
 
   /** The building or road lists changed (creative tools): re-index them. Chunks are dirtied separately. */
   listsChanged() {
@@ -258,6 +308,10 @@ export class MapRenderer {
       this.drawMillWorks(ctx, now, vx0, vy0, vx1, vy1);
       this.drawHerds(ctx, now, vx0, vy0, vx1, vy1);
       this.drawBanners(ctx, vx0, vy0, vx1, vy1);
+      if (cam.zoom >= 0.8) this.drawSmoke(ctx, now, vx0, vy0, vx1, vy1);
+      if (cam.zoom >= 0.6) this.drawGlints(ctx, now, vx0, vy0, vx1, vy1);
+      this.drawRuins(ctx, now, vx0, vy0, vx1, vy1);
+      this.drawFires(ctx, now, vx0, vy0, vx1, vy1);
       if (this.selectedBuilding >= 0) {
         const b = this.view.buildings.find((x) => x.id === this.selectedBuilding);
         if (b) {
@@ -268,6 +322,7 @@ export class MapRenderer {
       }
     }
     if (movers) this.drawMovers(ctx, movers, now, cam.zoom);
+    if (!stats.overview && cam.zoom >= 0.6) this.drawBirds(ctx, now, vx0, vy0, vx1, vy1);
     if (this.hover >= 0 && !stats.overview) {
       const col = this.hover % this.view.w, row = (this.hover / this.view.w) | 0;
       ctx.drawImage(this.atlas.hover, hexX(col, row), hexY(row));
@@ -385,13 +440,13 @@ export class MapRenderer {
     // Far out, draw movers bigger than life so they stay visible.
     const boost = RENDER_TUNABLES.moverBoost && zoom < 1 ? Math.min(3, 1 / zoom) : 1;
     const hits: number[] = [];
-    const list: { x: number; y: number; k: number; left: boolean }[] = [];
+    const list: { x: number; y: number; k: number; left: boolean; moving: boolean }[] = [];
     for (let k = 0; k < f.data.length; k += MOVER_STRIDE) {
       const from = f.data[k + 1], to = f.data[k + 2];
       // Extrapolate between sim snapshots so motion looks smooth at 60 fps.
       const p = Math.min(1, f.data[k + 3] + f.data[k + 4] * elapsed);
       const [ax, ay] = centre(from), [bx, by] = centre(to);
-      list.push({ x: ax + (bx - ax) * p, y: ay + (by - ay) * p, k, left: bx < ax });
+      list.push({ x: ax + (bx - ax) * p, y: ay + (by - ay) * p, k, left: bx < ax, moving: from !== to });
     }
     // Units sharing a hex stand in a small formation instead of on top of each other.
     const crowd = new Map<number, number>();
@@ -405,7 +460,14 @@ export class MapRenderer {
       it.x += ox; it.y += oy;
     }
     list.sort((a, b) => a.y - b.y);
-    for (const { x, y, k, left } of list) {
+    const fighters: Parameters<MapRenderer['drawBattle']>[2] = [];
+    for (const it of list) {
+      const key = MOVER_KEYS[f.data[it.k + MS.TYPE]];
+      if (key !== 'soldier' && key !== 'archer') continue;
+      const faction = f.data[it.k + MS.FACTION];
+      fighters.push({ x: it.x, y: it.y, race: this.view.raceOfFaction(faction), faction, archer: key === 'archer', id: f.data[it.k + MS.ID] });
+    }
+    for (const { x, y, k, left, moving } of list) {
       const key = MOVER_KEYS[f.data[k + MS.TYPE]];
       const id = f.data[k + MS.ID];
       hits.push(x, y - 4 * boost, id);
@@ -426,13 +488,16 @@ export class MapRenderer {
           const cx2 = x + dir * (6 + (c % 3) * 6) * boost, cy2 = y + ((c / 3) | 0) * 3 * boost - 2 * boost;
           ctx.drawImage(cp.sprite, Math.round(cx2 - cp.ax * boost), Math.round(cy2 - cp.ay * boost), cp.sprite.width * boost, cp.sprite.height * boost);
         }
-        const r = this.props.people[id % this.props.people.length];
+        const folk = this.props.folk[this.view.raceOfFaction(f.data[k + MS.FACTION])].people;
+        const r = folk[id % folk.length][moving ? (Math.floor(now / 200) + id) & 1 : 0][left ? 1 : 0];
         ctx.drawImage(r.sprite, Math.round(x - r.ax * boost), Math.round(y - r.ay * boost), r.sprite.width * boost, r.sprite.height * boost);
         continue;
       }
       if (key === 'soldier' || key === 'archer') {
         const race = this.view.raceOfFaction(f.data[k + MS.FACTION]);
-        const prop = this.props.units[race][key === 'archer' ? 1 : 0][left ? 1 : 0];
+        // Walking units alternate two poses (~3 steps a second); standing ones hold the first.
+        const step = moving ? (Math.floor(now / 160) + id) & 1 : 0;
+        const prop = this.props.units[race][key === 'archer' ? 1 : 0][step][left ? 1 : 0];
         this.drawProp(ctx, prop, x, y, boost);
         const hp = f.data[k + MS.HEALTH] / f.data[k + MS.MAX_HEALTH];
         if (hp < 0.999) {
@@ -447,14 +512,22 @@ export class MapRenderer {
         continue;
       }
       if (key === 'cart' || key === 'person') {
-        const prop = key === 'person' ? this.props.people[id % this.props.people.length]
-          : this.props.carts[id % this.props.carts.length][left ? 1 : 0];
+        const folk = this.props.folk[this.view.raceOfFaction(f.data[k + MS.FACTION])].people;
+        const prop = key === 'person' ? folk[id % folk.length][moving ? (Math.floor(now / 200) + id) & 1 : 0][left ? 1 : 0]
+          : this.props.raceCarts[this.view.raceOfFaction(f.data[k + MS.FACTION])][id % 4][left ? 1 : 0];
         const sw = prop.sprite.width * boost, sh = prop.sprite.height * boost;
         const dx = Math.round(x - prop.ax * boost), dy = Math.round(y - prop.ay * boost);
         ctx.globalAlpha = RENDER_TUNABLES.shadowAlpha;
         ctx.drawImage(prop.shadow, dx + prop.sx * boost, dy + prop.sy * boost, prop.shadow.width * boost, prop.shadow.height * boost);
         ctx.globalAlpha = 1;
         ctx.drawImage(prop.sprite, dx, dy, sw, sh);
+      } else if (key === 'ship' || key === 'riverBoat') {
+        const kinds = this.props.boats[key];
+        const wakeFrame = moving ? (Math.floor(now / 220) + id) & 1 : 0;
+        const prop = kinds[id % kinds.length][wakeFrame][left ? 1 : 0];
+        // Boats bob gently; the shadow is left out (it would fall on the water as a dark blot).
+        const bobY = Math.round(Math.sin(now / 420 + id) * 0.6);
+        ctx.drawImage(prop.sprite, Math.round(x - prop.ax * boost), Math.round(y - prop.ay * boost + bobY), prop.sprite.width * boost, prop.sprite.height * boost);
       } else {
         const sprites = key === 'logRaft' ? this.props.raft : this.atlas.movers[key];
         if (!sprites) continue;
@@ -463,6 +536,7 @@ export class MapRenderer {
         ctx.drawImage(img, Math.round(x - dw / 2), Math.round(y - dh / 2 - 3), dw, dh);
       }
     }
+    if (zoom >= 0.6 && fighters.length <= 400) this.drawBattle(ctx, now, fighters);
     this.moverHits = hits;
   }
 
@@ -483,6 +557,8 @@ export class MapRenderer {
     centre: (i: number) => [number, number]) {
     const members = Math.max(1, f.data[k + MS.MEMBERS]);
     const id = f.data[k + MS.ID];
+    const traders = this.props.folk[this.view.raceOfFaction(f.data[k + MS.FACTION])].traders;
+    const step = f.data[k + 1] !== f.data[k + 2] ? (Math.floor(performance.now() / 200) + id) & 1 : 0;
     const maxSprites = CARAVAN_PER_HEX * 3;
     const sprites = Math.min(members, maxSprites);
     // The trail: head position, then the hex being left, then one and two hexes back.
@@ -508,8 +584,8 @@ export class MapRenderer {
     }
     spots.sort((a, b) => a[1] - b[1]);
     spots.forEach(([sx, sy], j) => {
-      const prop = this.props.traders[(id + j) % this.props.traders.length];
-      this.drawProp(ctx, left ? prop : prop, sx, sy, boost);
+      const prop = traders[(id + j) % traders.length][step][left ? 1 : 0];
+      this.drawProp(ctx, prop, sx, sy, boost);
     });
     if (members > 1) {
       // A small count badge over the head of the caravan.
@@ -524,6 +600,189 @@ export class MapRenderer {
   }
 
   /** A banner in the faction's colour at each settlement that still stands. */
+  /**
+   * Chimney smoke: four puffs per chimney rising and drifting downwind, growing and fading;
+   * forges flicker. Only chimneys on screen are drawn, and only when zoomed in.
+   */
+  private drawSmoke(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const t = now / 1000;
+    for (const f of this.forges) {
+      if (f.x < x0 - 4 || f.x > x1 + 4 || f.y < y0 - 4 || f.y > y1 + 4) continue;
+      const flick = 0.35 + 0.35 * Math.sin(t * 9 + f.phase) * Math.sin(t * 4.3 + f.phase * 2);
+      ctx.globalAlpha = Math.max(0.05, flick);
+      ctx.fillStyle = '#ffb040'; ctx.fillRect(f.x - 1, f.y - 1, 3, 2);
+      ctx.fillStyle = '#fff0a0'; ctx.fillRect(f.x, f.y - 1, 1, 1);
+    }
+    for (const c of this.chimneys) {
+      if (c.x < x0 - 12 || c.x > x1 + 4 || c.y < y0 || c.y > y1 + 20) continue;
+      for (let i = 0; i < 4; i++) {
+        const age = (t * 0.45 + c.phase + i / 4) % 1;
+        const px = c.x + age * 5 + Math.sin(age * 6 + c.phase * 6) * 0.8, py = c.y - age * 11;
+        const size = age < 0.35 ? 1 : 2;
+        ctx.globalAlpha = 0.75 * (1 - age);
+        ctx.fillStyle = age < 0.2 ? '#9a948c' : '#c8c4bc';
+        ctx.fillRect(Math.round(px), Math.round(py), size, size);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * Sun glints on open water: each visible water hex flashes a short highlight now and then
+   * (deterministic from the hex and the half-second, so nothing is stored).
+   */
+  private drawGlints(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const { r0, r1, c0, c1 } = hexRangeFor(x0, y0, x1 - x0, y1 - y0, this.view, 0);
+    const slot = Math.floor(now / 450), w = this.view.w, ter = this.view.terrain;
+    ctx.fillStyle = '#f2fbff';
+    for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) {
+      const i = row * w + col, t = ter[i];
+      if (t !== T.OCEAN && t !== T.LAKE && t !== T.RIVER) continue;
+      const h = hash2(i, slot, 61);
+      if (h > (t === T.RIVER ? 0.07 : 0.045)) continue;
+      const gx = hexX(col, row) + 6 + Math.floor(hash2(i, slot, 62) * (HEX_W - 12)), gy = hexY(row) + 6 + Math.floor(hash2(i, slot, 63) * (HEX_H - 12));
+      const phase = (now % 450) / 450;
+      ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.85;
+      ctx.fillRect(gx, gy, h < 0.015 ? 3 : 2, 1);
+      if (h < 0.01) ctx.fillRect(gx + 1, gy - 1, 1, 1);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * A few flocks of birds wander over the map: a loose V of 3–6 birds, wings flapping in two
+   * poses, with faint shadows on the ground below. Paths are functions of time (nothing stored).
+   */
+  private drawBirds(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const worldW = this.view.w * HEX_W, worldH = this.view.h * ROW_H;
+    const t = now / 1000;
+    const FLOCKS = 7;
+    for (let f = 0; f < FLOCKS; f++) {
+      // Each flock crosses the world on a slow heading, wrapping round, with a gentle wander.
+      const ang = hash2(f, 1, 71) * Math.PI * 2, speed = 9 + hash2(f, 2, 71) * 7;
+      const fx = ((hash2(f, 3, 71) * worldW + Math.cos(ang) * speed * t + Math.sin(t * 0.13 + f) * 30) % worldW + worldW) % worldW;
+      const fy = ((hash2(f, 4, 71) * worldH + Math.sin(ang) * speed * t + Math.cos(t * 0.11 + f) * 24) % worldH + worldH) % worldH;
+      if (fx < x0 - 60 || fx > x1 + 60 || fy < y0 - 60 || fy > y1 + 60) continue;
+      const n = 3 + Math.floor(hash2(f, 5, 71) * 4);
+      const back = -Math.cos(ang), side = -Math.sin(ang);
+      for (let b = 0; b < n; b++) {
+        const rank = Math.ceil(b / 2), wing = b % 2 ? 1 : -1;
+        const bx = fx + back * rank * 6 + (-side) * wing * rank * 4 + Math.sin(t * 2 + b) * 0.8;
+        const by = fy + side * rank * 6 + back * wing * rank * 2 + Math.cos(t * 1.7 + b) * 0.8;
+        // Shadow on the ground, offset down-right (the birds fly ~20 px up).
+        ctx.globalAlpha = 0.18; ctx.fillStyle = '#000';
+        ctx.fillRect(Math.round(bx + 12), Math.round(by + 20), 3, 1);
+        ctx.globalAlpha = 1;
+        const up = (Math.floor(t * 6 + b * 1.7) & 1) === 0;
+        ctx.fillStyle = '#2a2622';
+        const X = Math.round(bx), Y = Math.round(by);
+        ctx.fillRect(X, Y, 1, 1);
+        if (up) { ctx.fillRect(X - 1, Y - 1, 1, 1); ctx.fillRect(X + 1, Y - 1, 1, 1); ctx.fillRect(X - 2, Y - 1, 1, 1); ctx.fillRect(X + 2, Y - 1, 1, 1); }
+        else { ctx.fillRect(X - 1, Y, 1, 1); ctx.fillRect(X + 1, Y, 1, 1); ctx.fillRect(X - 2, Y + 1, 1, 1); ctx.fillRect(X + 2, Y + 1, 1, 1); }
+      }
+    }
+  }
+
+  /** Ruins: the rubble sprite, burning hard at first, then smouldering, fading out at the end. */
+  private drawRuins(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const t = now / 1000;
+    for (const r of this.ruins) {
+      if (r.x < x0 - 30 || r.x > x1 + 30 || r.y < y0 - 10 || r.y > y1 + 40) continue;
+      const age = (now - r.born) / MapRenderer.RUIN_MS;
+      if (age >= 1) continue;
+      const prop = this.props.ruins[r.big ? 1 : 0][r.id % this.props.ruins[0].length];
+      ctx.globalAlpha = age > 0.85 ? (1 - age) / 0.15 : 1;
+      this.drawProp(ctx, prop, r.x, r.y, 1);
+      ctx.globalAlpha = 1;
+      // Fire for the first 30% of the ruin's life (fewer flames as it burns down), then smoke.
+      const flames = age < 0.12 ? 3 : age < 0.22 ? 2 : age < 0.3 ? 1 : 0;
+      for (let n = 0; n < flames; n++) {
+        const fx = Math.round(r.x + (n - (flames - 1) / 2) * 4), ph = r.id * 1.3 + n * 2.1;
+        const hgt = 3 + Math.round(2.5 * (0.5 + 0.5 * Math.sin(t * 12 + ph)));
+        const fy = r.y - 2;
+        ctx.fillStyle = '#c83a1a'; ctx.fillRect(fx - 1, fy - hgt, 3, hgt);
+        ctx.fillStyle = '#f08a28'; ctx.fillRect(fx - 1, fy - hgt + 1, 3, hgt - 1);
+        ctx.fillStyle = '#ffd860'; ctx.fillRect(fx, fy - hgt + 2, 1, Math.max(1, hgt - 2));
+      }
+      const puffs = age < 0.3 ? 5 : age < 0.7 ? 3 : 1;
+      for (let i = 0; i < puffs; i++) {
+        const a2 = (t * 0.5 + i / puffs + r.id * 0.17) % 1;
+        ctx.globalAlpha = (age < 0.3 ? 0.7 : 0.4) * (1 - a2) * (age > 0.85 ? (1 - age) / 0.15 : 1);
+        ctx.fillStyle = age < 0.3 ? '#3a3430' : '#6a6460';
+        const sz = a2 < 0.4 ? 2 : 3;
+        ctx.fillRect(Math.round(r.x + a2 * 8 + Math.sin(a2 * 7 + r.id) * 1.2), Math.round(r.y - 6 - a2 * 20), sz, sz);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /**
+   * Damaged buildings burn: one to three flickering flames over the roof (more as health falls)
+   * under a column of dark smoke.
+   */
+  private drawFires(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const t = now / 1000;
+    for (const d of this.damaged) {
+      if (d.x < x0 - 30 || d.x > x1 + 30 || d.y < y0 - 10 || d.y > y1 + 50) continue;
+      const flames = d.frac < 0.3 ? 3 : d.frac < 0.55 ? 2 : 1;
+      const roofY = d.y - d.h * 0.7;
+      for (let n = 0; n < flames; n++) {
+        const fx = Math.round(d.x + (n - (flames - 1) / 2) * Math.max(4, d.w / 4));
+        const ph = d.id * 1.7 + n * 2.3;
+        const hgt = 3 + Math.round(2 * (0.5 + 0.5 * Math.sin(t * 11 + ph)) + (Math.sin(t * 23 + ph * 3) > 0.6 ? 1 : 0));
+        const fy = Math.round(roofY + (n % 2) * 2);
+        ctx.fillStyle = '#c83a1a'; ctx.fillRect(fx - 1, fy - hgt, 3, hgt);
+        ctx.fillStyle = '#f08a28'; ctx.fillRect(fx - 1, fy - hgt + 1, 3, hgt - 1);
+        ctx.fillStyle = '#ffd860'; ctx.fillRect(fx, fy - hgt + 2, 1, Math.max(1, hgt - 2));
+        if (Math.sin(t * 17 + ph) > 0.3) { ctx.fillStyle = '#ffb040'; ctx.fillRect(fx + (Math.sin(t * 5 + ph) > 0 ? 1 : -1), fy - hgt - 1, 1, 1); }
+        // Smoke column.
+        for (let i = 0; i < 5; i++) {
+          const age = (t * 0.6 + i / 5 + ph * 0.13) % 1;
+          ctx.globalAlpha = 0.7 * (1 - age);
+          ctx.fillStyle = age < 0.3 ? '#3a3430' : '#5a5450';
+          const sz = age < 0.4 ? 2 : 3;
+          ctx.fillRect(Math.round(fx + age * 7 + Math.sin(age * 7 + ph) * 1.2), Math.round(fy - hgt - 2 - age * 18), sz, sz);
+        }
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  /**
+   * Battle effects, from positions alone: archers loose arrows in an arc at the nearest enemy in
+   * range; soldiers touching an enemy flash a blade swing. Purely visual (the sim does the damage).
+   */
+  private drawBattle(ctx: CanvasRenderingContext2D, now: number, units: { x: number; y: number; race: keyof typeof RACES; faction: number; archer: boolean; id: number }[]) {
+    if (units.length < 2) return;
+    for (const u of units) {
+      const reach = u.archer ? RACES[u.race].archerRange * HEX_W * 1.05 : 15;
+      let best: typeof u | null = null, bd = reach * reach;
+      for (const v of units) {
+        if (v.faction === u.faction || !racesHostile(u.race, v.race)) continue;
+        const d = (v.x - u.x) ** 2 + (v.y - u.y) ** 2;
+        if (d < bd) { bd = d; best = v; }
+      }
+      if (!best) continue;
+      if (u.archer) {
+        const tt = (now / 650 + u.id * 0.37) % 1;
+        if (tt > 0.92) continue;
+        const sx = u.x, sy = u.y - 7, ex = best.x, ey = best.y - 5;
+        const dist = Math.sqrt(bd), arc = dist * 0.28;
+        const at = (q: number): [number, number] => [sx + (ex - sx) * q, sy + (ey - sy) * q - Math.sin(Math.PI * q) * arc];
+        const [ax, ay] = at(tt), [bx, by] = at(Math.min(1, tt + 0.06));
+        const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1;
+        ctx.fillStyle = '#4a3420';
+        for (let k = 0; k < 3; k++) ctx.fillRect(Math.round(ax - (dx / len) * k), Math.round(ay - (dy / len) * k), 1, 1);
+        ctx.fillStyle = '#dfe4ea'; ctx.fillRect(Math.round(ax + dx / len), Math.round(ay + dy / len), 1, 1);
+      } else if ((Math.floor(now / 140) + u.id) % 4 === 0) {
+        const mx = Math.round((u.x + best.x) / 2), my = Math.round((u.y + best.y) / 2) - 6;
+        ctx.fillStyle = '#f4f0e0';
+        ctx.fillRect(mx - 2, my, 1, 1); ctx.fillRect(mx - 1, my - 1, 1, 1); ctx.fillRect(mx, my - 1, 2, 1); ctx.fillRect(mx + 2, my, 1, 1);
+        ctx.fillStyle = '#ffd860'; ctx.fillRect(mx, my + 1, 1, 1);
+      }
+    }
+  }
+
   private drawBanners(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) {
     const standing = new Set(this.view.buildings.map((b) => b.settlement));
     const w = this.view.w;
@@ -532,7 +791,8 @@ export class MapRenderer {
       const col = st.center % w, row = (st.center / w) | 0;
       const x = hexX(col, row) + HEX_W / 2 + 10, y = hexY(row) + HEX_H / 2 - 2;
       if (x < x0 - 20 || x > x1 + 20 || y < y0 - 20 || y > y1 + 30) continue;
-      this.drawProp(ctx, this.props.banners[this.view.raceOfFaction(st.faction)], x, y, 1);
+      const frames = this.props.banners[this.view.raceOfFaction(st.faction)];
+      this.drawProp(ctx, frames[(Math.floor(performance.now() / 300) + st.id) & 1], x, y, 1);
     }
   }
 

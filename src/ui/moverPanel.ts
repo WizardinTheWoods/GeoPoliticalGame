@@ -53,7 +53,7 @@ export class MoverPanel {
       : key === 'trader' ? this.props.traders[id % this.props.traders.length].sprite
       : key === 'person' ? this.props.people[id % this.props.people.length].sprite
       : key === 'logRaft' ? this.props.raft[0]
-      : key === 'soldier' || key === 'archer' ? this.props.units[this.race(data[o + MS.FACTION])][key === 'archer' ? 1 : 0][0].sprite
+      : key === 'soldier' || key === 'archer' ? this.props.units[this.race(data[o + MS.FACTION])][key === 'archer' ? 1 : 0][0][0].sprite
       : this.atlas.movers[key]?.[0];
     if (src) {
       this.icon.width = src.width * 3; this.icon.height = src.height * 3;
