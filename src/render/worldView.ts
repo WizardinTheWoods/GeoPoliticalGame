@@ -19,8 +19,8 @@ export class WorldView {
   readonly road: Uint8Array;
   readonly landUse: Uint8Array;
   readonly settlements: WorldMessage['settlements'];
-  readonly buildings: WorldMessage['buildings'];
-  readonly roads: WorldMessage['roads'];
+  buildings: WorldMessage['buildings'];
+  roads: WorldMessage['roads'];
   readonly nbr: Int32Array;
 
   constructor(m: WorldMessage) {
@@ -33,7 +33,8 @@ export class WorldView {
     this.nbr = buildNeighbors(m.w, m.h);
   }
 
-  apply(u: HexUpdateMessage) {
+  /** Apply a hex update. Returns true when the building or road lists were replaced. */
+  apply(u: HexUpdateMessage): boolean {
     u.idx.forEach((i, k) => {
       this.terrain[i] = u.terrain[k];
       this.ground[i] = u.ground[k];
@@ -42,6 +43,10 @@ export class WorldView {
       this.deposit[i] = u.deposit[k];
       this.canalLinks[i] = u.canalLinks[k];
       this.landUse[i] = u.landUse[k];
+      this.road[i] = u.road[k];
     });
+    if (u.buildings) this.buildings = u.buildings;
+    if (u.roads) this.roads = u.roads;
+    return !!(u.buildings || u.roads);
   }
 }

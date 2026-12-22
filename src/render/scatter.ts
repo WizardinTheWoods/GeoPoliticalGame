@@ -5,6 +5,7 @@ import { hexRangeFor, type GroundContext } from './ground';
 import { HEX_H, HEX_W, hexX, hexY } from './hexgeom';
 import type { Prop, PropAtlas } from './sprites/props';
 import type { WorldView } from './worldView';
+import { RENDER_TUNABLES } from './tunables';
 
 // Static props baked into chunks: trees, bushes, boulders, ore outcrops and buildings.
 // Placement is a pure function of (seed, hex, k), so every chunk that overlaps a prop draws it
@@ -91,7 +92,7 @@ export function drawProps(ctx: CanvasRenderingContext2D, view: WorldView, g: Gro
     placed.push(...propsForHex(view, g, a, row * view.w + col, buildingsByHex));
   }
   placed.sort((p, q) => p.y - q.y || p.x - q.x);
-  ctx.globalAlpha = 0.28;
+  ctx.globalAlpha = RENDER_TUNABLES.shadowAlpha;
   for (const { prop, x, y } of placed) {
     ctx.drawImage(prop.shadow, x - prop.ax + prop.sx - ox, y - prop.ay + prop.sy - oy);
   }

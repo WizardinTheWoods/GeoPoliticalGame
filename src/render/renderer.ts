@@ -10,6 +10,8 @@ import { ctx2d, newCanvas, type Canvas } from './sprites/pixel';
 import type { PropAtlas } from './sprites/props';
 import type { Atlas } from './sprites/tiles';
 import type { WorldView } from './worldView';
+import { RENDER_TUNABLES } from './tunables';
+import { MS } from '../sim/sim';
 
 // Canvas 2D renderer. Works with no GPU (browsers rasterise Canvas 2D on the CPU when there is
 // none). Two kinds of drawing:
@@ -53,6 +55,15 @@ export class MapRenderer {
     this.cw = Math.ceil(worldW / CHUNK);
     this.chh = Math.ceil(worldH / CHUNK);
     this.ground = new GroundContext(view);
+    this.indexBuildings();
+    this.overview = newCanvas(view.w * 7 + 4, view.h * 6);
+    this.rebuildOverview();
+  }
+
+  private indexBuildings() {
+    const view = this.view, props = this.props;
+    this.buildingsByHex.clear();
+    this.windmills.length = 0;
     view.buildings.forEach((b, k) => {
       const list = this.buildingsByHex.get(b.hex) ?? [];
       list.push(k);
@@ -65,9 +76,21 @@ export class MapRenderer {
         this.windmills.push({ x: ax - tower.ax + tower.hubX, y: ay - tower.ay + tower.hubY, phase: b.variant });
       }
     });
-    this.overview = newCanvas(view.w * 7 + 4, view.h * 6);
-    this.rebuildOverview();
   }
+
+  /** The building or road lists changed (creative tools): re-index them. Chunks are dirtied separately. */
+  listsChanged() {
+    this.indexBuildings();
+    this.ground.refreshRoads();
+  }
+
+  /** Drop every baked chunk (a baked tunable changed). */
+  rebakeAll() { this.chunks.clear(); this.rebuildOverview(); }
+
+  /** Where each mover was drawn last frame: [worldX, worldY, moverIndex] triples, for clicking. */
+  moverHits: number[] = [];
+  /** Mover index to highlight (the one whose panel is open), or -1. */
+  selectedMover = -1;
 
   setFertilityOverlay(on: boolean) {
     this.fertilityOverlay = on;
@@ -216,7 +239,8 @@ export class MapRenderer {
     };
     const elapsed = (now - f.receivedAt) / 1000;
     // Far out, draw movers bigger than life so they stay visible.
-    const boost = zoom < 1 ? Math.min(3, 1 / zoom) : 1;
+    const boost = RENDER_TUNABLES.moverBoost && zoom < 1 ? Math.min(3, 1 / zoom) : 1;
+    const hits: number[] = [];
     const list: { x: number; y: number; k: number; left: boolean }[] = [];
     for (let k = 0; k < f.data.length; k += MOVER_STRIDE) {
       const from = f.data[k + 1], to = f.data[k + 2];
@@ -227,14 +251,22 @@ export class MapRenderer {
     }
     list.sort((a, b) => a.y - b.y);
     for (const { x, y, k, left } of list) {
-      const key = MOVER_KEYS[f.data[k]];
+      const key = MOVER_KEYS[f.data[k + MS.TYPE]];
       const id = k / MOVER_STRIDE;
+      hits.push(x, y - 4 * boost, id);
+      if (id === this.selectedMover) {
+        ctx.strokeStyle = '#ffd75e';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(x, y, 9 * boost, 4 * boost, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       if (key === 'trader' || key === 'cart') {
         const prop = key === 'trader' ? this.props.traders[id % this.props.traders.length]
           : this.props.carts[id % this.props.carts.length][left ? 1 : 0];
         const sw = prop.sprite.width * boost, sh = prop.sprite.height * boost;
         const dx = Math.round(x - prop.ax * boost), dy = Math.round(y - prop.ay * boost);
-        ctx.globalAlpha = 0.28;
+        ctx.globalAlpha = RENDER_TUNABLES.shadowAlpha;
         ctx.drawImage(prop.shadow, dx + prop.sx * boost, dy + prop.sy * boost, prop.shadow.width * boost, prop.shadow.height * boost);
         ctx.globalAlpha = 1;
         ctx.drawImage(prop.sprite, dx, dy, sw, sh);
@@ -246,5 +278,17 @@ export class MapRenderer {
         ctx.drawImage(img, Math.round(x - dw / 2), Math.round(y - dh / 2 - 3), dw, dh);
       }
     }
+    this.moverHits = hits;
+  }
+
+  /** Nearest mover drawn within `radius` world px of a point, or -1. */
+  moverAt(wx: number, wy: number, radius: number): number {
+    let best = -1, bd = radius * radius;
+    for (let k = 0; k < this.moverHits.length; k += 3) {
+      const dx = this.moverHits[k] - wx, dy = this.moverHits[k + 1] - wy;
+      const d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = this.moverHits[k + 2]; }
+    }
+    return best;
   }
 }

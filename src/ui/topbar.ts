@@ -3,13 +3,17 @@ import { makeSprite } from '../render/sprites/pixel';
 import { ICONS } from '../render/sprites/defs';
 import { parseZoomLevel } from './zoomLevel';
 
-export type Tool = 'inspect' | 'canal';
+/** 'inspect', or a creative tool id from ui/tools.ts. */
+export type Tool = string;
+import { toolById } from './tools';
 export const SPEEDS = [0, 1, 2, 4] as const;
 
 export interface TopBarHandlers {
   onTool(t: Tool): void;
   onFertility(on: boolean): void;
   onGallery(): void;
+  onToolsMenu(): void;
+  onDev(): void;
   onZoomLevel(level: number): void;
   onSpeed(speed: number): void;
   onError(message: string): void;
@@ -18,7 +22,8 @@ export interface TopBarHandlers {
 /** Resource bar (wood, gold, copper, iron, food), speed, zoom level and tool buttons. */
 export class TopBar {
   private values = new Map<string, HTMLElement>();
-  private toolButtons = new Map<Tool, HTMLButtonElement>();
+  private inspectBtn!: HTMLButtonElement;
+  private toolsBtn!: HTMLButtonElement;
   private speedButtons = new Map<number, HTMLButtonElement>();
   private fertBtn: HTMLButtonElement;
   private zoomInput: HTMLInputElement;
@@ -88,17 +93,21 @@ export class TopBar {
     zoomGroup.append(zl, this.zoomInput);
 
     const toolGroup = group();
-    this.toolButtons.set('inspect', mk(toolGroup, 'Inspect [Esc]', 'Hover or click hexes to inspect them', () => this.setTool('inspect')));
-    this.toolButtons.set('canal', mk(toolGroup, 'Dig canal [C]', 'Click flat land or hills next to fresh water (5 wood, 15 food)', () => this.setTool('canal')));
+    this.inspectBtn = mk(toolGroup, 'Inspect [Esc]', 'Hover hexes; click boats, carts and traders to see their cargo', () => this.setTool('inspect'));
+    this.toolsBtn = mk(toolGroup, 'Tools [T]', 'Creative tools: build, roads, trees, fields, canals, spawn movers', () => h.onToolsMenu());
+    this.toolsBtn.id = 'tools-button';
     this.fertBtn = mk(toolGroup, 'Fertility [F]', 'Toggle the fertility overlay', () => this.toggleFertility());
     mk(toolGroup, 'Sprites [G]', 'Show the sprite sheet', () => h.onGallery());
+    mk(toolGroup, 'Dev [`]', 'Developer tools: tune constants, regenerate the world', () => h.onDev());
     root.append(res, tools);
     this.setTool('inspect');
     this.setSpeed(1);
   }
 
   setTool(t: Tool) {
-    for (const [k, b] of this.toolButtons) b.classList.toggle('active', k === t);
+    this.inspectBtn.classList.toggle('active', t === 'inspect');
+    this.toolsBtn.classList.toggle('active', t !== 'inspect');
+    this.toolsBtn.textContent = t === 'inspect' ? 'Tools [T]' : `Tool: ${toolById(t)?.label ?? t} [T]`;
     this.h.onTool(t);
   }
 
