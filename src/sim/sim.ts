@@ -17,8 +17,8 @@ import { labelComponents, type Components, type World } from './world';
 export const DEFAULT_TICK_MS = 10;
 export const CANAL_COST: Partial<Stockpile> = { wood: 5, food: 15 };
 /** Layout of one mover in the snapshot sent to the renderer (Float32Array, MOVER_STRIDE floats each). */
-export const MS = { TYPE: 0, AT: 1, NEXT: 2, PROGRESS: 3, SPEED: 4, USED: 5, CAPACITY: 6, HEALTH: 7, MAX_HEALTH: 8, CREW: 9, CARGO: 10, DEST: 16, ID: 17, TASK: 18 } as const;
-export const MOVER_STRIDE = 19;
+export const MS = { TYPE: 0, AT: 1, NEXT: 2, PROGRESS: 3, SPEED: 4, USED: 5, CAPACITY: 6, HEALTH: 7, MAX_HEALTH: 8, CREW: 9, CARGO: 10, DEST: 17, ID: 18, TASK: 19 } as const;
+export const MOVER_STRIDE = 20;
 
 /**
  * The whole game state, advanced one fixed tick at a time by step(). Contains no DOM and no

@@ -6,6 +6,8 @@ import type { Camera } from './camera';
 import { GroundContext, bakeGround, hexRangeFor, overviewRGB } from './ground';
 import { HEX_H, HEX_W, ROW_H, hexX, hexY } from './hexgeom';
 import { SLOTS, buildingProp, drawProps } from './scatter';
+import { GIN_OFFSET, WATER_WHEEL_OFFSET } from './sprites/props';
+import { BUILDING_STRIDE } from '../sim/economy';
 import { hash2 } from '../sim/rng';
 import { ctx2d, newCanvas, type Canvas } from './sprites/pixel';
 import type { PropAtlas } from './sprites/props';
@@ -46,6 +48,16 @@ export class MapRenderer {
   readonly ground: GroundContext;
   private readonly buildingsByHex = new Map<number, number[]>();
   private readonly windmills: { x: number; y: number; phase: number }[] = [];
+  private readonly wheels: { x: number; y: number; phase: number }[] = [];
+  private readonly gins: { x: number; y: number; id: number; phase: number }[] = [];
+  /** Draft animals per building id, from the latest sim snapshot (animal sawmills show their ox). */
+  private animalsById = new Map<number, number>();
+
+  /** Feed the latest building snapshot (for live animations that depend on building state). */
+  setBuildingState(snap: Float32Array) {
+    this.animalsById.clear();
+    for (let o = 0; o < snap.length; o += BUILDING_STRIDE) if (snap[o + 7] > 0) this.animalsById.set(snap[o], snap[o + 7]);
+  }
   fertilityOverlay = false;
   showGrid = false;
   hover = -1;
@@ -65,6 +77,8 @@ export class MapRenderer {
     const view = this.view, props = this.props;
     this.buildingsByHex.clear();
     this.windmills.length = 0;
+    this.wheels.length = 0;
+    this.gins.length = 0;
     view.buildings.forEach((b, k) => {
       const list = this.buildingsByHex.get(b.hex) ?? [];
       list.push(k);
@@ -75,6 +89,12 @@ export class MapRenderer {
         // Slot 0 sits 5 px below the hex centre (scatter.ts SLOTS).
         const ax = hexX(col, row) + HEX_W / 2, ay = hexY(row) + HEX_H / 2 + 5;
         this.windmills.push({ x: ax - tower.ax + tower.hubX, y: ay - tower.ay + tower.hubY, phase: b.variant });
+      }
+      if (b.kind === BUILDING.SAWMILL || b.kind === BUILDING.ANIMAL_SAWMILL) {
+        const col = b.hex % view.w, row = (b.hex / view.w) | 0;
+        const ax = hexX(col, row) + HEX_W / 2, ay = hexY(row) + HEX_H / 2 + 5;
+        if (b.kind === BUILDING.SAWMILL) this.wheels.push({ x: ax + WATER_WHEEL_OFFSET[0], y: ay + WATER_WHEEL_OFFSET[1], phase: b.variant });
+        else this.gins.push({ x: ax + GIN_OFFSET[0], y: ay + GIN_OFFSET[1], id: b.id, phase: b.variant });
       }
     });
   }
@@ -227,6 +247,7 @@ export class MapRenderer {
     if (!stats.overview) {
       if (this.showGrid && cam.zoom >= 0.7) this.drawGrid(ctx, vx0, vy0, vx1, vy1);
       this.drawSails(ctx, now, vx0, vy0, vx1, vy1);
+      this.drawMillWorks(ctx, now, vx0, vy0, vx1, vy1);
       this.drawCattle(ctx, now, vx0, vy0, vx1, vy1);
       if (this.selectedBuilding >= 0) {
         const b = this.view.buildings.find((x) => x.id === this.selectedBuilding);
@@ -261,6 +282,27 @@ export class MapRenderer {
       if (m.x < x0 - 20 || m.x > x1 + 20 || m.y < y0 - 20 || m.y > y1 + 20) continue;
       const f = Math.floor((now / 250 + m.phase) % frames.length);
       ctx.drawImage(frames[f], Math.round(m.x - half + 0.5), Math.round(m.y - half + 0.5));
+    }
+  }
+
+  /** Water wheels turn; at animal sawmills with oxen, an ox walks the gin ring pulling the sweep. */
+  private drawMillWorks(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const frames = this.props.waterWheel;
+    const half = frames[0].width / 2;
+    const inView = (x: number, y: number) => x > x0 - 30 && x < x1 + 30 && y > y0 - 30 && y < y1 + 30;
+    for (const m of this.wheels) {
+      if (!inView(m.x, m.y)) continue;
+      const f = Math.floor((now / 180 + m.phase) % frames.length);
+      ctx.drawImage(frames[f], Math.round(m.x - half + 0.5), Math.round(m.y - half + 0.5));
+    }
+    for (const g of this.gins) {
+      if (!inView(g.x, g.y) || !this.animalsById.get(g.id)) continue;
+      const t = now / 2400 + g.phase;
+      const ox = g.x + Math.cos(t) * 6.5, oy = g.y + Math.sin(t) * 2.6;
+      ctx.strokeStyle = '#5a3e24'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(g.x + 0.5, g.y - 5); ctx.lineTo(Math.round(ox) + 0.5, Math.round(oy) - 2); ctx.stroke();
+      const ox2 = this.props.cows[1][-Math.sin(t) < 0 ? 1 : 0];
+      ctx.drawImage(ox2.sprite, Math.round(ox) - ox2.ax, Math.round(oy) - ox2.ay);
     }
   }
 

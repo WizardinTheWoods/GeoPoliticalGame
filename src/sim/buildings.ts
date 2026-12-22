@@ -11,11 +11,13 @@ export const BUILDING = {
   SAWMILL: 4,
   WOODCUTTER: 5,
   ROW_HOUSE: 6,
+  ANIMAL_SAWMILL: 7,
+  BUTCHER: 8,
 } as const;
 export type BuildingKind = (typeof BUILDING)[keyof typeof BUILDING];
 
-export type Industry = 'none' | 'mill' | 'sawmill' | 'woodcutter';
-export type StoreKey = 'logs' | 'grain';
+export type Industry = 'none' | 'mill' | 'sawmill' | 'woodcutter' | 'butcher';
+export type StoreKey = 'logs' | 'grain' | 'animals' | 'progress';
 
 export interface BuildingType {
   name: string;
@@ -29,6 +31,13 @@ export interface BuildingType {
   slots: readonly number[];
   /** Storage capacity per stored good. */
   storeCap: number;
+  /** Sawmills: logs sawn per worker per sim-minute, and the share of each log that becomes timber. */
+  sawRate?: number;
+  timberYield?: number;
+  /** Draft animals the building needs to run at full speed (taken from nearby herds). */
+  draftAnimals?: number;
+  /** Sawmills: must be built beside a river (water wheel). */
+  needsRiver?: boolean;
 }
 
 export const BUILDING_TYPES: readonly BuildingType[] = [
@@ -36,9 +45,11 @@ export const BUILDING_TYPES: readonly BuildingType[] = [
   { name: 'House', residents: 6, jobs: 0, maxHealth: 80, industry: 'none', slots: [1, 2], storeCap: 0 },
   { name: 'Large house', residents: 12, jobs: 0, maxHealth: 120, industry: 'none', slots: [0], storeCap: 0 },
   { name: 'Windmill', residents: 0, jobs: 3, maxHealth: 100, industry: 'mill', slots: [0], storeCap: 200 },
-  { name: 'Sawmill', residents: 0, jobs: 6, maxHealth: 120, industry: 'sawmill', slots: [0], storeCap: 400 },
+  { name: 'Water sawmill', residents: 0, jobs: 6, maxHealth: 120, industry: 'sawmill', slots: [0], storeCap: 400, sawRate: 5, timberYield: 0.9, needsRiver: true },
   { name: 'Woodcutter camp', residents: 0, jobs: 4, maxHealth: 50, industry: 'woodcutter', slots: [0], storeCap: 200 },
   { name: 'Row house', residents: 5, jobs: 0, maxHealth: 70, industry: 'none', slots: [6, 7, 8, 9, 10, 11, 12, 13], storeCap: 0 },
+  { name: 'Animal sawmill', residents: 0, jobs: 4, maxHealth: 90, industry: 'sawmill', slots: [0], storeCap: 300, sawRate: 2, timberYield: 0.5, draftAnimals: 2 },
+  { name: 'Butcher', residents: 0, jobs: 2, maxHealth: 60, industry: 'butcher', slots: [1, 2], storeCap: 10 },
 ];
 
 /**

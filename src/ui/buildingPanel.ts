@@ -52,13 +52,13 @@ export class BuildingPanel {
     const view = this.view();
     const b = view?.buildings.find((x) => x.id === this.id);
     if (!view || !b) { this.close(); return; }
-    let live = [b.residents, b.inside, b.workers, b.health, b.store.logs ?? 0, b.store.grain ?? 0];
+    let live = [b.residents, b.inside, b.workers, b.health, b.store.logs ?? 0, b.store.grain ?? 0, b.store.animals ?? 0];
     if (snapshot) {
       for (let o = 0; o < snapshot.length; o += BUILDING_STRIDE) {
         if (snapshot[o] === this.id) { live = Array.from(snapshot.subarray(o + 1, o + BUILDING_STRIDE)); break; }
       }
     }
-    const [residents, inside, workers, health, logs, grain] = live;
+    const [residents, inside, workers, health, logs, grain, animals] = live;
     const t = BUILDING_TYPES[b.kind];
     const s = view.settlements.find((x) => x.id === b.settlement);
     this.title.textContent = t.name;
@@ -72,9 +72,13 @@ export class BuildingPanel {
     rows.push(`<dt>Health</dt><dd>${Math.round(health)} / ${t.maxHealth}${bar(health, t.maxHealth, 'hp')}</dd>`);
     if (t.industry === 'mill') rows.push(`<dt>Grain stored</dt><dd>${Math.round(grain)} / ${t.storeCap}</dd>`);
     if (t.industry === 'sawmill' || t.industry === 'woodcutter') rows.push(`<dt>Logs stored</dt><dd>${Math.round(logs)} / ${t.storeCap}</dd>`);
+    if (t.sawRate) rows.push(`<dt>Output</dt><dd>${t.sawRate} logs per worker a minute → ${Math.round((t.timberYield ?? 1) * 100)}% timber</dd>`);
+    if (t.draftAnimals) rows.push(`<dt>Draft animals</dt><dd>${animals} / ${t.draftAnimals}${animals < t.draftAnimals ? ' (needs cattle within 5 hexes)' : ''}</dd>`);
     const what: Record<string, string> = {
       mill: 'Grinds grain from wheat fields within 4 hexes into food. More workers, faster milling.',
-      sawmill: 'Saws logs into wood. Logs arrive by ox cart or log raft; with none to saw, its hands fell nearby trees.',
+      sawmill: t.needsRiver ? 'Water-powered: saws logs into timber fast and wastes little. Logs arrive by ox cart or raft; with none to saw, its hands fell nearby trees.'
+        : 'Oxen walk the gin to drive the saw: slow, and half of each log is wasted. Logs arrive by ox cart or raft; with none to saw, its hands fell nearby trees.',
+      butcher: 'Takes cattle from pastures within 5 hexes and turns each into 12 food. Herds regrow by breeding.',
       woodcutter: 'Sends woodcutters to fell nearby trees and ships the logs to the nearest sawmill by river or cart.',
       none: 'Home for residents. Some go out on errands and come back.',
     };

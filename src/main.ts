@@ -115,6 +115,7 @@ function onSimMessage(m: FromWorker) {
       topbar.setStock(m.stock, m.rates, m.population);
       moverPanel.update(m.movers);
       buildingPanel.update(m.buildings);
+      renderer?.setBuildingState(m.buildings);
       break;
     case 'hexes':
       if (view?.apply(m)) { renderer?.listsChanged(); buildingPanel.update(lastTick?.buildings ?? null); }

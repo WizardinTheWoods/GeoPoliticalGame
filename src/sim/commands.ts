@@ -46,6 +46,11 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       const here = buildingsOn(sim, i);
       const type = BUILDING_TYPES[cmd.building];
       if (!type) return no('Unknown building.');
+      if (type.needsRiver) {
+        let river = false;
+        for (let d = 0; d < 6; d++) { const j = w.nbr[i * 6 + d]; if (j >= 0 && w.terrain[j] === T.RIVER) river = true; }
+        if (!river) return no(`A ${type.name.toLowerCase()} needs a river beside it to turn its wheel.`);
+      }
       const slot = freeSlot(here, cmd.building);
       if (slot === undefined) return no(here.length ? 'No room left on that hex for that building.' : 'That building does not fit here.');
       // Belong to the nearest settlement within 8 hexes (workers come from there), if any.
