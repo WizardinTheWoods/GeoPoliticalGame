@@ -126,14 +126,14 @@ export function generateWorld(seed: number, w: number, h: number, opts: MapGenOp
     if ((ts !== T.MOUNTAIN && ts !== T.HILLS) || touches(src, T.RIVER)) continue;
     const path = [src];
     const inPath = new Set(path);
-    let cur = src, ok = false, pit = -1;
+    let cur = src, ok = false, pit = -1, mouth = -1;
     for (let step = 0; step < 600; step++) {
       let best = -1, bestE = Infinity, reachedWater = false;
       for (let d = 0; d < 6; d++) {
         const j = nbr[cur * 6 + d];
         if (j < 0 || inPath.has(j)) continue;
         const tj = terrain[j];
-        if (tj === T.OCEAN || tj === T.LAKE || tj === T.RIVER) { reachedWater = true; break; }
+        if (tj === T.OCEAN || tj === T.LAKE || tj === T.RIVER) { reachedWater = true; mouth = j; break; }
         const ej = elevation[j] + riverRng() * 0.004;
         if (ej < bestE) { bestE = ej; best = j; }
       }
@@ -146,6 +146,13 @@ export function generateWorld(seed: number, w: number, h: number, opts: MapGenOp
     }
     if (!ok || path.length < 3) continue;
     for (const p of path) terrain[p] = p === pit ? T.LAKE : T.RIVER;
+    // Remember which way the water goes: each river hex points at the next one downstream, and
+    // the last at the water it joins (rivers that join a river continue along that river).
+    for (let k = 0; k < path.length; k++) {
+      const p = path[k];
+      if (p === pit) continue;
+      world.flow[p] = k + 1 < path.length ? path[k + 1] : mouth;
+    }
   }
 
   // 5. Climate. Sea-level temperature ≈ 28 - 0.0078 x latitude² °C (a fit to Earth's annual means:

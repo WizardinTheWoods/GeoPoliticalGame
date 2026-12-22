@@ -11,6 +11,10 @@ export const SIM_TUNABLES = {
   moverSpeedScale: 1,
   /** Creative mode: building tools cost nothing. */
   creativeFree: 1,
+  /** Multiplies all production (farms, mills, cattle, woodcutting, sawmills). */
+  productionScale: 1,
+  /** Sim-minutes for a felled forest hex to regrow one density step. */
+  regrowMinutes: 3,
 };
 export type SimTunableKey = keyof typeof SIM_TUNABLES;
 
@@ -27,6 +31,8 @@ export const SIM_TUNABLE_DEFS: TunableDef<SimTunableKey>[] = [
   { key: 'fordCost', label: 'River ford cost', min: 1, max: 10, step: 0.5 },
   { key: 'moverSpeedScale', label: 'Mover speed ×', min: 0.1, max: 5, step: 0.1 },
   { key: 'creativeFree', label: 'Creative tools free (1/0)', min: 0, max: 1, step: 1 },
+  { key: 'productionScale', label: 'Production ×', min: 0, max: 10, step: 0.1 },
+  { key: 'regrowMinutes', label: 'Forest regrowth (min per step)', min: 0.2, max: 30, step: 0.2 },
 ];
 
 export function setSimTunable(key: string, value: number): boolean {

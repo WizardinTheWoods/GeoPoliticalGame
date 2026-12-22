@@ -13,7 +13,22 @@ import { RENDER_TUNABLES } from './tunables';
 // all shadows first so a shadow never lands on top of a sprite.
 
 /** Sub-hex building slots, as offsets from the hex centre (see settlements.ts). */
-const SLOTS: readonly [number, number][] = [[0, 5], [-6, 1], [6, 7], [-7, -2], [6, 0], [-1, 8]];
+export const SLOTS: readonly [number, number][] = [
+  [0, 5], [-6, 1], [6, 7], [-7, -2], [6, 0], [-1, 8],
+  // Two rows of four terraced houses (towns), back row first.
+  [-10, -1], [-3, -1], [4, -1], [11, -1], [-10, 9], [-3, 9], [4, 9], [11, 9],
+];
+
+/** The sprite for a building. */
+export function buildingProp(a: PropAtlas, kind: number, variant: number): Prop {
+  switch (kind) {
+    case BUILDING.WINDMILL: return a.windmill[variant % a.windmill.length];
+    case BUILDING.SAWMILL: return a.sawmill[variant % a.sawmill.length];
+    case BUILDING.WOODCUTTER: return a.woodcutter[variant % a.woodcutter.length];
+    case BUILDING.ROW_HOUSE: return a.rowHouse[variant % a.rowHouse.length];
+    default: return a.house[kind][variant % 16];
+  }
+}
 
 interface Placed { prop: Prop; x: number; y: number }
 
@@ -55,8 +70,7 @@ export function propsForHex(view: WorldView, g: GroundContext, a: PropAtlas, i: 
     for (const bi of bs) {
       const b = view.buildings[bi];
       const [ox, oy] = SLOTS[b.slot];
-      const prop = b.kind === BUILDING.WINDMILL ? a.windmill[b.variant % a.windmill.length] : a.house[b.kind][b.variant % 16];
-      out.push({ prop, x: Math.round(cx + ox), y: Math.round(cy + oy) });
+      out.push({ prop: buildingProp(a, b.kind, b.variant), x: Math.round(cx + ox), y: Math.round(cy + oy) });
     }
     return out;
   }

@@ -29,6 +29,7 @@ export class TopBar {
   private zoomInput: HTMLInputElement;
   fertility = false;
   speed = 1;
+  private popEl: HTMLElement | null = null;
 
   constructor(root: HTMLElement, private h: TopBarHandlers) {
     root.innerHTML = '';
@@ -51,6 +52,17 @@ export class TopBar {
       this.values.set(k, val);
     }
 
+    const pop = document.createElement('div');
+    pop.className = 'res';
+    pop.title = 'People living in houses';
+    const popName = document.createElement('span');
+    popName.className = 'res-name';
+    popName.textContent = 'People';
+    this.popEl = document.createElement('span');
+    this.popEl.className = 'res-val';
+    this.popEl.textContent = '–';
+    pop.append(popName, this.popEl);
+    res.prepend(pop);
     const tools = document.createElement('div');
     tools.className = 'tools';
     const group = () => { const g = document.createElement('div'); g.className = 'group'; tools.append(g); return g; };
@@ -128,7 +140,12 @@ export class TopBar {
     if (document.activeElement !== this.zoomInput) this.zoomInput.value = String(level);
   }
 
-  setStock(s: Stockpile) {
-    for (const k of RESOURCES) this.values.get(k)!.textContent = Math.floor(s[k]).toLocaleString();
+  setStock(s: Stockpile, rates?: Record<string, number>, population?: number) {
+    for (const k of RESOURCES) {
+      const r = rates?.[k] ?? 0;
+      const rate = Math.abs(r) >= 0.5 ? ` ${r > 0 ? '+' : '−'}${Math.abs(r).toFixed(0)}/min` : '';
+      this.values.get(k)!.textContent = `${Math.floor(s[k]).toLocaleString()}${rate}`;
+    }
+    if (population !== undefined && this.popEl) this.popEl.textContent = population.toLocaleString();
   }
 }

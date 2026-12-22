@@ -289,10 +289,11 @@ export function bakeGround(g: GroundContext, img: ImageData, ox: number, oy: num
           const row = Math.floor((wy + wx * skew) / 2);
           const crop = use === LAND_USE.WHEAT ? WHEAT : GREENS;
           col = (row & 1) === 0 ? crop[tone] : SOIL[grain < 0.5 ? 0 : 1];
-        } else if (use === LAND_USE.PLAZA) {
+        } else if (use === LAND_USE.PLAZA || use === LAND_USE.URBAN) {
           const rowY = Math.floor(wy / 3);
           const offX = (rowY & 1) * 2;
           col = (wy % 3 === 0 || (wx + offX) % 4 === 0) ? MORTAR : COBBLE[tone];
+          if (use === LAND_USE.URBAN && blotch > 0.62) col = mix(col, DIRT[1], 0.35); // worn, muddy patches
         } else if (landform === T.MOUNTAIN) {
           const snowLine = biome === B.GLACIER ? 0.72 : view.temperature[h] < -3 ? 0.82 : 0.93;
           const snowy = a + (blotch - 0.5) * 0.12 > snowLine;
@@ -305,6 +306,7 @@ export function bakeGround(g: GroundContext, img: ImageData, ox: number, oy: num
             if (patchN + (grain - 0.5) * 0.06 > 1 - p.patchFreq * 0.55) col = p.patch[grain < 0.5 ? 0 : 1];
           }
           if (BIOMES[biome].arid && view.fertility[h] > 0.3) col = mix(col, GREENS[1], 0.45); // irrigated
+          if (use === LAND_USE.PASTURE && valueNoise(wx * 0.2, wy * 0.2, s + 31) > 0.7) col = mix(col, DIRT[1], 0.5); // trodden ground
           if (landform === T.HILLS) shade *= 0.97;
         }
         // Hill shading: brighter on slopes facing the sun (upper left).
@@ -368,7 +370,8 @@ export function overviewRGB(view: WorldView, oceanDist: Uint8Array, i: number): 
   const use = view.landUse[i];
   if (use === LAND_USE.WHEAT) return WHEAT[1];
   if (use === LAND_USE.GREENS) return GREENS[1];
-  if (use === LAND_USE.HOUSING || use === LAND_USE.PLAZA || use === LAND_USE.WINDMILL) return rgb('#9a5a40');
+  if (use === LAND_USE.URBAN || use === LAND_USE.PLAZA) return COBBLE[1];
+  if (use === LAND_USE.HOUSING || use === LAND_USE.WINDMILL || use === LAND_USE.INDUSTRY) return rgb('#8a5a40');
   const landform = t === T.CANAL ? view.ground[i] : t;
   if (landform === T.MOUNTAIN) return view.altitude[i] > 0.86 || view.temperature[i] < 0 ? SNOW[1] : ROCK[1];
   const p = BIOME_GROUND[view.biome[i]] ?? BIOME_GROUND[B.GRASSLAND];

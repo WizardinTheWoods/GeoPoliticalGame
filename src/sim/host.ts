@@ -49,7 +49,7 @@ export class SimHost {
       temperature: Int8Array.from(world.temperature, (t) => Math.round(t)),
       fertility: world.fertility.slice(), forest: world.forest.slice(), deposit: world.deposit.slice(),
       canalLinks: world.canalLinks.slice(), altitude: world.altitude.slice(),
-      road: world.road.slice(), landUse: world.landUse.slice(),
+      road: world.road.slice(), landUse: world.landUse.slice(), cattle: world.cattle.slice(),
     };
     // Settlement lists are plain data; structuredClone keeps the fallback (same-thread) path
     // from sharing mutable objects with the renderer.
@@ -57,7 +57,7 @@ export class SimHost {
     this.post({ type: 'world', seed, w: world.w, h: world.h, genMs, ...out, ...lists },
       [out.terrain.buffer, out.ground.buffer, out.biome.buffer, out.temperature.buffer,
         out.fertility.buffer, out.forest.buffer, out.deposit.buffer, out.canalLinks.buffer,
-        out.altitude.buffer, out.road.buffer, out.landUse.buffer]);
+        out.altitude.buffer, out.road.buffer, out.landUse.buffer, out.cattle.buffer]);
     this.acc = 0;
     this.last = performance.now();
     this.timer = setInterval(() => this.pump(), PUMP_MS);
@@ -78,25 +78,36 @@ export class SimHost {
     }
     if (batch === MAX_TICKS_PER_PUMP) this.acc = 0; // behind: drop the backlog rather than spiral
     const movers = sim.moverSnapshot();
+    const buildings = sim.economy.snapshot();
+    const st = sim.economy.stats;
     this.post({
-      type: 'tick', tick: sim.tick, tickMs: sim.tickMs, speed: this.speed, stock: { ...sim.stock }, movers,
+      type: 'tick', tick: sim.tick, tickMs: sim.tickMs, speed: this.speed, stock: { ...sim.stock }, movers, buildings,
+      population: st.population, employed: st.employed, rates: { ...st.rates },
       stepMs: batch ? (performance.now() - s0) / batch : 0, batch,
-    }, [movers.buffer]);
+    }, [movers.buffer, buildings.buffer]);
+    // Hexes changed by systems this batch (felled or regrown trees).
+    const dirty = sim.drainDirty();
+    if (dirty.length) this.postHexes(dirty, false);
   }
 
   private command(cmd: Parameters<Simulation['apply']>[0]) {
     if (!this.sim) return;
     const res = this.sim.apply(cmd);
     if (!res.ok) { this.post({ type: 'rejected', reason: res.reason }); return; }
+    this.postHexes(res.dirty, !!res.lists);
+  }
+
+  private postHexes(dirty: number[], lists: boolean) {
+    if (!this.sim) return;
     const w = this.sim.world;
-    const idx = Int32Array.from(res.dirty);
+    const idx = Int32Array.from(dirty);
     const pickU8 = (src: Uint8Array) => Uint8Array.from(idx, (i) => src[i]);
     this.post({
       type: 'hexes', idx,
       terrain: pickU8(w.terrain), ground: pickU8(w.ground), forest: pickU8(w.forest), deposit: pickU8(w.deposit),
-      canalLinks: pickU8(w.canalLinks), landUse: pickU8(w.landUse), road: pickU8(w.road),
+      canalLinks: pickU8(w.canalLinks), landUse: pickU8(w.landUse), road: pickU8(w.road), cattle: pickU8(w.cattle),
       fertility: Float32Array.from(idx, (i) => w.fertility[i]),
-      ...(res.lists ? structuredClone({ buildings: w.buildings, roads: w.roads }) : {}),
+      ...(lists ? structuredClone({ buildings: w.buildings, roads: w.roads }) : {}),
     });
   }
 }

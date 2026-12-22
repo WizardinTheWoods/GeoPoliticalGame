@@ -1,4 +1,4 @@
-import type { ResourceKey } from './resources';
+import type { CargoKey } from './resources';
 import { BIOMES, T, TERRAIN, WATER, isLand, type WaterKind } from './terrain';
 import { SIM_TUNABLES } from './tunables';
 import type { World } from './world';
@@ -72,10 +72,14 @@ export class LandType extends MoverType {
  * and sea ships the most. Crew = people needed to run it.
  */
 export const MOVER_TYPES = {
+  /** A townsperson on foot: errands between buildings, woodcutting trips. */
+  person: new LandType('person', 'Person', 10, 10, 1.2, 0),
   trader: new LandType('trader', 'Trader', 25, 40, 1.5, 1),
   cart: new LandType('cart', 'Ox cart', 40, 80, 1.1, 1),
   riverBoat: new BoatType('riverBoat', 'River barge', 40, 120, 1.2, [WATER.FRESH], 2),
   ship: new BoatType('ship', 'Cog', 100, 300, 2.0, [WATER.SALT], 6),
+  /** Logs lashed together and floated downstream to a sawmill. No crew: the river carries it. */
+  logRaft: new BoatType('logRaft', 'Log raft', 20, 40, 0.8, [WATER.FRESH], 0),
 } as const;
 export type MoverKey = keyof typeof MOVER_TYPES;
 export const MOVER_KEYS = Object.keys(MOVER_TYPES) as MoverKey[];
@@ -83,9 +87,20 @@ export const MOVER_KEYS = Object.keys(MOVER_TYPES) as MoverKey[];
 /** Mover lifecycle. See the state diagram in docs/ARCHITECTURE.md. */
 export type MoverState = 'idle' | 'moving';
 
+/**
+ * What a mover is doing for the economy (economy.ts). Movers without a task wander between
+ * settlements (placeholder routing). Building references are building ids.
+ */
+export type MoverTask =
+  | { kind: 'errand'; home: number; target: number; phase: 'go' | 'return' }
+  | { kind: 'chop'; home: number; forestHex: number; phase: 'go' | 'chopping' | 'return'; until: number }
+  | { kind: 'haul'; from: number; to: number; phase: 'pickup' | 'deliver' }
+  | { kind: 'raft'; from: number; to: number };
+export const TASK_CODES = { none: 0, errand: 1, chop: 2, haul: 3, raft: 4 } as const;
+
 export class Mover {
   health: number;
-  readonly cargo: Partial<Record<ResourceKey, number>> = {};
+  readonly cargo: Partial<Record<CargoKey, number>> = {};
   path: number[] = [];
   /** Cost of entering each path hex (parallel to path). */
   private costs: number[] = [];
@@ -93,6 +108,7 @@ export class Mover {
   seg = 0;
   /** 0..1 progress toward path[seg + 1]. */
   progress = 0;
+  task: MoverTask | null = null;
 
   constructor(readonly id: number, readonly type: MoverType, public at: number) {
     this.health = type.maxHealth;
@@ -109,7 +125,7 @@ export class Mover {
   }
 
   /** Loads up to `amount` CU and returns how much fit. */
-  load(res: ResourceKey, amount: number): number {
+  load(res: CargoKey, amount: number): number {
     const fit = Math.max(0, Math.min(amount, this.type.cargoCapacity - this.cargoUsed));
     this.cargo[res] = (this.cargo[res] ?? 0) + fit;
     return fit;

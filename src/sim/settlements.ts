@@ -4,6 +4,7 @@ import { PathFinder } from './path';
 import { hash2, streamSeed } from './rng';
 import { B, T } from './terrain';
 import type { World } from './world';
+import { BUILDING, BUILDING_TYPES, makeBuilding, type BuildingKind } from './buildings';
 
 // One-time settlement placement: where people already live when the game starts.
 // Sites are scored from the finished landscape and chosen greedily with spacing; each
@@ -17,30 +18,19 @@ export const LAND_USE = {
   WHEAT: 3,
   GREENS: 4,
   WINDMILL: 5,
+  /** Dense town district: cobbled ground, terraced row houses. */
+  URBAN: 6,
+  /** Grazing land with a cattle herd (World.cattle). */
+  PASTURE: 7,
+  /** A sawmill or woodcutter camp. */
+  INDUSTRY: 8,
 } as const;
 export type LandUse = (typeof LAND_USE)[keyof typeof LAND_USE];
+/** Land uses that hold buildings (they block fields, trees and canals). */
+export const BUILT_USES: ReadonlySet<number> = new Set([LAND_USE.PLAZA, LAND_USE.HOUSING, LAND_USE.WINDMILL, LAND_USE.URBAN, LAND_USE.INDUSTRY]);
 
-export const BUILDING = {
-  HOUSE_SMALL: 0,
-  HOUSE: 1,
-  HOUSE_LARGE: 2,
-  WINDMILL: 3,
-} as const;
-export type BuildingKind = (typeof BUILDING)[keyof typeof BUILDING];
-export const BUILDING_NAMES = ['Small house', 'House', 'Large house', 'Windmill'] as const;
-
-/**
- * Sub-hex slots a building can stand in. Slot 0 is the centre (one big building per hex);
- * slots 1-2 split the hex in two; slots 3-5 in three. The renderer maps slots to pixels.
- */
-export interface Building {
-  kind: BuildingKind;
-  hex: number;
-  slot: number;
-  /** Cosmetic variant (roof colour, gable or ridge, chimney). */
-  variant: number;
-  settlement: number;
-}
+export { BUILDING, BUILDING_TYPES, type Building, type BuildingKind } from './buildings';
+export const BUILDING_NAMES = BUILDING_TYPES.map((t) => t.name);
 
 export const TIER_NAMES = ['Hamlet', 'Village', 'Town'] as const;
 
@@ -100,39 +90,56 @@ export function generateSettlements(world: World, seed: number): void {
   }
 
   // 3. Lay out each settlement: best sites become towns, then villages, then hamlets.
+  const add = (kind: BuildingKind, i: number, slot: number, k: number, settlement: number) => {
+    const b = makeBuilding(world.nextBuildingId++, kind, i, slot, Math.floor(h(i, 10 + k) * 16), settlement, 0.6 + h(i, 30 + k) * 0.4);
+    world.buildings.push(b);
+  };
+  const forestNear = (i: number) => {
+    let n2 = 0;
+    for (let d = 0; d < 6; d++) { const j = nbr[i * 6 + d]; if (j >= 0 && forest[j] >= 2) n2++; }
+    return n2;
+  };
+  const riverNear = (i: number) => {
+    for (let d = 0; d < 6; d++) { const j = nbr[i * 6 + d]; if (j >= 0 && terrain[j] === T.RIVER) return true; }
+    return false;
+  };
+
   centers.forEach((center, id) => {
     const tier = id < Math.ceil(centers.length * 0.2) ? 2 : id < Math.ceil(centers.length * 0.6) ? 1 : 0;
     const s: Settlement = { id, center, tier, hexes: [], fields: [] };
     world.settlements.push(s);
 
     // Hexes around the centre, nearest first (hash breaks ties so layouts vary).
-    const ring = ringHexes(world, center, 4)
+    const ring = ringHexes(world, center, 6)
       .filter((r) => buildable(r.i))
       .sort((a, b) => a.d - b.d || h(a.i, 2) - h(b.i, 2));
 
-    const housing = ring.filter((r) => r.d <= 2).slice(0, HOUSING_HEXES[tier]);
     if (tier === 2 && buildable(center)) {
       landUse[center] = LAND_USE.PLAZA;
       s.hexes.push(center);
     }
+    const housing = ring.filter((r) => r.d <= 2).slice(0, HOUSING_HEXES[tier]);
     for (const { i, d } of housing) {
       if (landUse[i] !== LAND_USE.NONE) continue;
-      landUse[i] = LAND_USE.HOUSING;
       s.hexes.push(i);
+      if (tier === 2 && d <= 1) {
+        // Town core: a cobbled block of terraced row houses (6-8 per hex).
+        landUse[i] = LAND_USE.URBAN;
+        const count = 6 + Math.floor(h(i, 3) * 3);
+        for (let k = 0; k < count; k++) add(BUILDING.ROW_HOUSE, i, 6 + k, k, id);
+        continue;
+      }
+      landUse[i] = LAND_USE.HOUSING;
       const r = h(i, 3);
-      const near = d <= 1;
-      // Big houses near the centre of bigger settlements; small ones on the edges.
-      const pattern: number[][] = tier === 2 && near && r < 0.5 ? [[BUILDING.HOUSE_LARGE, 0]]
+      const pattern: number[][] = tier === 2 && r < 0.3 ? [[BUILDING.HOUSE_LARGE, 0]]
         : r < 0.35 ? [[BUILDING.HOUSE, 1], [BUILDING.HOUSE, 2]]
         : r < 0.7 ? [[BUILDING.HOUSE_SMALL, 3], [BUILDING.HOUSE_SMALL, 4], [BUILDING.HOUSE_SMALL, 5]]
         : [[BUILDING.HOUSE, 1], [BUILDING.HOUSE_SMALL, 4]];
-      pattern.forEach(([kind, slot], k) => {
-        world.buildings.push({ kind: kind as BuildingKind, hex: i, slot, variant: Math.floor(h(i, 10 + k) * 16), settlement: id });
-      });
+      pattern.forEach(([kind, slot], k) => add(kind as BuildingKind, i, slot, k, id));
     }
 
     // Fields on fertile flat land just outside the houses.
-    const fields = ring.filter((r) => r.d >= 2 && landUse[r.i] === LAND_USE.NONE && terrain[r.i] === T.FLAT && fertility[r.i] >= 0.4)
+    const fields = ring.filter((r) => r.d >= 2 && r.d <= 4 && landUse[r.i] === LAND_USE.NONE && terrain[r.i] === T.FLAT && fertility[r.i] >= 0.4)
       .slice(0, FIELD_HEXES[tier]);
     for (const { i } of fields) {
       landUse[i] = h(i, 4) < 0.65 ? LAND_USE.WHEAT : LAND_USE.GREENS;
@@ -142,13 +149,40 @@ export function generateSettlements(world: World, seed: number): void {
     // A windmill beside the fields for villages and towns (on hills if possible).
     if (tier >= 1) {
       const spot = ring
-        .filter((r) => r.d >= 2 && landUse[r.i] === LAND_USE.NONE)
+        .filter((r) => r.d >= 2 && r.d <= 4 && landUse[r.i] === LAND_USE.NONE)
         .sort((a, b) => (terrain[b.i] === T.HILLS ? 1 : 0) - (terrain[a.i] === T.HILLS ? 1 : 0) || a.d - b.d)[0];
       if (spot) {
         landUse[spot.i] = LAND_USE.WINDMILL;
         s.hexes.push(spot.i);
-        world.buildings.push({ kind: BUILDING.WINDMILL, hex: spot.i, slot: 0, variant: Math.floor(h(spot.i, 5) * 16), settlement: id });
+        add(BUILDING.WINDMILL, spot.i, 0, 5, id);
       }
+    }
+
+    // Timber: a woodcutter camp at the nearest forest edge, and a sawmill for villages and towns
+    // (beside a river if there is one, so log rafts can reach it).
+    const camp = ring.find((r) => r.d >= 2 && landUse[r.i] === LAND_USE.NONE && forestNear(r.i) >= 2);
+    if (camp) {
+      landUse[camp.i] = LAND_USE.INDUSTRY;
+      s.hexes.push(camp.i);
+      add(BUILDING.WOODCUTTER, camp.i, 0, 6, id);
+    }
+    if (tier >= 1 && camp) {
+      const mill = ring.filter((r) => r.d >= 1 && r.d <= 3 && landUse[r.i] === LAND_USE.NONE)
+        .sort((a, b) => Number(riverNear(b.i)) - Number(riverNear(a.i)) || a.d - b.d)[0];
+      if (mill) {
+        landUse[mill.i] = LAND_USE.INDUSTRY;
+        s.hexes.push(mill.i);
+        add(BUILDING.SAWMILL, mill.i, 0, 7, id);
+      }
+    }
+
+    // Cattle grazing on open grassland nearby.
+    const pastures = ring.filter((r) => r.d >= 2 && r.d <= 5 && landUse[r.i] === LAND_USE.NONE && terrain[r.i] === T.FLAT &&
+      (biome[r.i] === B.GRASSLAND || biome[r.i] === B.SAVANNA) && forest[r.i] <= 1).slice(0, 1 + tier);
+    for (const { i } of pastures) {
+      landUse[i] = LAND_USE.PASTURE;
+      world.cattle[i] = 3 + Math.floor(h(i, 8) * 4);
+      s.fields.push(i);
     }
 
     for (const i of [...s.hexes, ...s.fields]) forest[i] = 0;

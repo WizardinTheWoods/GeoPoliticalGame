@@ -16,6 +16,7 @@ export type Command =
   | { kind: 'chop'; i: number }
   | { kind: 'plant'; i: number }
   | { kind: 'field'; i: number; crop: 'wheat' | 'greens' }
+  | { kind: 'cattle'; i: number }
   | { kind: 'spawn'; i: number; mover: string };
 /** `dirty`: hexes whose drawing changed. `lists`: the building or road lists changed. */
 export type CommandResult = { ok: true; dirty: number[]; lists?: boolean } | { ok: false; reason: string };
@@ -46,6 +47,7 @@ export interface WorldMessage {
   altitude: Float32Array;
   road: Uint8Array;
   landUse: Uint8Array;
+  cattle: Uint8Array;
   settlements: Settlement[];
   buildings: Building[];
   roads: Road[];
@@ -63,6 +65,7 @@ export interface HexUpdateMessage {
   canalLinks: Uint8Array;
   landUse: Uint8Array;
   road: Uint8Array;
+  cattle: Uint8Array;
   /** Present when the building or road lists changed. */
   buildings?: Building[];
   roads?: Road[];
@@ -76,6 +79,12 @@ export interface TickMessage {
   stock: Stockpile;
   /** See Simulation.moverSnapshot(). */
   movers: Float32Array;
+  /** Building state, BUILDING_STRIDE floats each (economy.ts snapshot). */
+  buildings: Float32Array;
+  population: number;
+  employed: number;
+  /** Net change per sim-minute, per resource. */
+  rates: Record<string, number>;
   /** Mean real time spent per sim tick during the last batch. */
   stepMs: number;
   /** Ticks run in the last batch. */

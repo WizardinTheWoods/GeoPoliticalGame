@@ -85,9 +85,11 @@ flowchart LR
 | `sim/tunables.ts` | `SIM_TUNABLES`: sim constants dev tools may change (road cost, ford cost, mover speed, creative-free) | the tunable values | — |
 | `sim/world.ts` | `World`: per-hex typed arrays; fertility rule; canal step rule (`waterStepOk`); `labelComponents` | all hex fields | `hex`, `terrain` |
 | `sim/mapgen.ts` | One-time world generation (elevation → landform → water → climate → biome → forest → deposits → fertility + altitude map → settlements). Each stage draws from its own named seed stream. | — (fills a `World`) | `noise`, `rng`, `terrain`, `world`, `settlements` |
-| `sim/settlements.ts` | One-time settlement placement: site scoring, towns/villages/hamlets, building slots, fields, windmills, roads between settlements | — (fills `World` lists and `road`/`landUse`) | `hex`, `movers`, `path`, `rng`, `terrain` |
+| `sim/settlements.ts` | One-time settlement placement: site scoring; towns (cobbled cores of row houses), villages, hamlets; fields, windmills, woodcutter camps, sawmills, cattle pastures; roads between settlements | — (fills `World` lists and `road`/`landUse`/`cattle`) | `hex`, `movers`, `path`, `rng`, `terrain`, `buildings` |
+| `sim/buildings.ts` | `BUILDING_TYPES` table (residents, jobs, health, industry, slots, storage), `Building` instances (stable id, residents, inside, workers, health, store), slot rules | — | — |
+| `sim/economy.ts` | `Economy`: arrivals of task movers (every tick) and the cadenced systems (every `ECON_PERIOD_TICKS`): labour, people, farming, timber, errands, regrowth, rates; building snapshot | visits in progress, regrowth queue, rates | `sim/*` |
 | `sim/terrain.ts` | **Tables**: landforms, water kinds, biomes (with the Azgaar matrix), deposits, `collectable()` | — | `resources` (types) |
-| `sim/movers.ts` | `MoverType` (Land/Boat) with `canEnter` / `enterCost` / `canStep` rules, `Mover` records, `MOVER_TYPES` table | per-mover data | `terrain`, `resources` |
+| `sim/movers.ts` | `MoverType` (Land/Boat) with `canEnter` / `enterCost` / `canStep` rules, `Mover` records (stable id, optional `task`), `MOVER_TYPES` table (person, trader, cart, barge, cog, log raft) | per-mover data | `terrain`, `resources`, `tunables` |
 | `sim/path.ts` | A* with preallocated scratch memory, no garbage per search | scratch buffers | `hex` |
 | `sim/hex.ts` | Hex coordinate math, neighbour table | — | — |
 | `sim/rng.ts`, `sim/noise.ts` | Seeded RNG, hash, value-noise fBm (deterministic across engines) | — | — |
@@ -106,7 +108,8 @@ flowchart LR
 | **ui** | | | `render/*`, `sim` tables |
 | `ui/topbar.ts` | Resource bar, speed, zoom box, Inspect / Tools / Fertility / Sprites / Dev buttons | button state | |
 | `ui/tools.ts` | Tool definitions (each maps a hex click to a `Command`) and the tools menu | — | `sim/protocol` types |
-| `ui/moverPanel.ts` | Panel for a clicked mover: health, crew, cargo capacity and contents, destination; refreshed per snapshot | open mover index | |
+| `ui/moverPanel.ts` | Panel for a clicked mover (by stable id): task, health, crew, cargo capacity and contents, destination; refreshed per snapshot | open mover id | |
+| `ui/buildingPanel.ts` | Panel for a clicked building (by id): residents, people inside, workers, health, storage, what it does; refreshed from the building snapshot | open building id | |
 | `ui/devtools.ts` | Sliders for render and sim tunables, tick length, world regeneration | — | `render/tunables`, `sim/tunables` |
 | `render/tunables.ts` | `RENDER_TUNABLES`: frame-rate cap, wheel zoom step, shadow opacity, hill shading, border wobble, mover enlargement (`rebake` marks those baked into chunks) | the tunable values | — |
 | `ui/zoomLevel.ts` | Validates typed zoom: whole number 1–100 | — | — |
@@ -125,10 +128,12 @@ Breaking this direction is how a codebase rots, so treat it as a lint rule.
 | State | Lives in | Written by | Changes |
 |---|---|---|---|
 | Hex fields: terrain, ground, biome, temperature, elevation, **altitude**, moisture, fertility, forest, deposit, canalLinks, road, landUse | `World` (typed arrays, about 55 B/hex including the neighbour table) | `mapgen` once; commands (e.g. canal) afterwards | on generation / on command |
-| Settlements, buildings, roads | `World.settlements` / `buildings` / `roads` (plain lists) | `settlements.ts` once | on generation (later: construction commands) |
+| Settlements, buildings, roads | `World.settlements` / `buildings` / `roads` (plain lists) | `settlements.ts` once; creative commands | on generation / on command |
+| Building state (residents, inside, workers, health, store) | each `Building` | economy systems (cadence), errand arrivals | about once per sim-second |
+| Visits in progress, felled-hex regrowth queue, production rates | `Economy` | economy systems | about once per sim-second |
 | Reachability per mover type | `Simulation.reach` cache | rebuilt lazily when `mapVersion` changes | on command |
 | Canal dig order | `Simulation.canalSeq` (sparse map) | `digCanal` | on command |
-| Movers (position, path, progress, health, cargo) | `Simulation.movers` | movement system | every tick |
+| Movers (position, path, progress, health, cargo, task) | `Simulation.movers` | movement system; economy (tasks, spawning, despawning) | every tick |
 | Stockpile | `Simulation.stock` | commands (later: economy system) | on command (later: per tick) |
 | Clock (speed, tick length, accumulator) | `SimHost` / `Simulation.tickMs` | `clock` messages, pump | every wake-up |
 | Sim tunables | `SIM_TUNABLES` (worker copy is authoritative) | `tune` messages, between ticks | on dev-tool change |
@@ -187,6 +192,34 @@ stateDiagram-v2
   ×1.6, fording a river or canal costs 3). Boats only enter their water kind.
 - *Planned states:* `Loading` and `Unloading` (trader at a market or port), `Engaged` (combat),
   `Dead`.
+
+**Tasks** (`Mover.task`) give a mover a job; the economy handles each arrival. A mover with a
+task is skipped by the placeholder routing.
+
+```mermaid
+stateDiagram-v2
+  state "errand" as E {
+    [*] --> Go: leave home (home.inside−1, sprite spawns)
+    Go --> Inside: reach target → despawn, target.inside+1 (abstract visit, 3–12 s)
+    Inside --> Return: visit ends → target.inside−1, sprite spawns
+    Return --> [*]: reach home → despawn, home.inside+1
+  }
+  state "chop" as C {
+    [*] --> Walk: woodcutter leaves camp/sawmill
+    Walk --> Chopping: at forest hex (6 s)
+    Chopping --> Back: forest−1 (hex re-baked, regrowth queued), carries 10 logs
+    Back --> [*]: logs into the building's store, despawn
+  }
+  state "haul" as H {
+    [*] --> Pickup: free ox cart sent to a camp with ≥ 30 logs
+    Pickup --> Deliver: loads logs
+    Deliver --> [*]: logs into the sawmill's store; back to general traffic
+  }
+  state "raft" as R {
+    [*] --> Float: camp beside a river whose flow passes a sawmill launches a raft
+    Float --> [*]: path = downstream flow pointers; at the sawmill, logs into its store, despawn
+  }
+```
 
 ### 5.3 Sim link (startup)
 
@@ -312,10 +345,13 @@ sequenceDiagram
 
 ```
 tick++
-1. routing   — idle movers get a path (≤ 3 A* tries each)
+1. routing   — idle movers without a task get a path (≤ 3 A* tries each)
 2. movement  — every mover.advance(dt)
-(planned, in this order) economy · construction · research · equip/train · expansion
-                         · combat · supply · promotion
+3. economy   — arrivals of task movers (every tick, only movers that stopped)
+               every ECON_PERIOD_TICKS (100 = 1 sim-second at 10 ms):
+               labour → people (eat, move in) → farming → timber → errands → regrowth → rates
+(planned, in this order) construction · research · equip/train · expansion · combat · supply
+                         · promotion
 ```
 
 ---
@@ -335,7 +371,9 @@ tick++
 | `canalLinks` | u8 bitmask | Canal channel directions. Each new canal links to one parent (the most recent adjacent canal, else the river or lake), so canals form paths. Boats must follow links (`waterStepOk`). |
 | `altitude` | f32 0..1 | **Persistent elevation map** (percentile-curved). Drives hill shading and snowlines now; mountain rendering, passes and drainage later. Not read per tick. |
 | `road` | u8 | 1 where a road runs; land movers pay half (a road over a river is a bridge) |
-| `landUse` | u8 | Settlement use: plaza, housing, wheat, greens, windmill |
+| `landUse` | u8 | Settlement use: plaza, housing, wheat, greens, windmill, urban (cobbled town core), pasture, industry |
+| `cattle` | u8 | Cows grazing on the hex (each makes food); drawn live, wandering |
+| `flow` | i32 | Next hex downstream for river hexes (recorded in carve order), else −1. Log rafts follow it: one lookup per step, and it never gets stuck on the small uphill bumps rivers are allowed |
 | `nbr` | i32 × 6 | Neighbour indices (−1 off-map) |
 
 At 512×256 (131k hexes) this is about 6 MB. The main thread mirrors only what it draws.

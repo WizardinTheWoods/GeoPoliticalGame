@@ -1,0 +1,84 @@
+// Buildings are entities: each instance has state (residents, people inside, workers, health,
+// storage) on top of its type's fixed numbers. Types are table rows, so a new building is a row.
+// People mostly move between buildings abstractly (numbers change); some trips are shown as
+// walking sprites that leave one building and enter another (economy.ts).
+
+export const BUILDING = {
+  HOUSE_SMALL: 0,
+  HOUSE: 1,
+  HOUSE_LARGE: 2,
+  WINDMILL: 3,
+  SAWMILL: 4,
+  WOODCUTTER: 5,
+  ROW_HOUSE: 6,
+} as const;
+export type BuildingKind = (typeof BUILDING)[keyof typeof BUILDING];
+
+export type Industry = 'none' | 'mill' | 'sawmill' | 'woodcutter';
+export type StoreKey = 'logs' | 'grain';
+
+export interface BuildingType {
+  name: string;
+  /** People who can live here. */
+  residents: number;
+  /** Workers the building can employ. */
+  jobs: number;
+  maxHealth: number;
+  industry: Industry;
+  /** Sub-hex slots this type may use (see SLOT_CONFLICTS). */
+  slots: readonly number[];
+  /** Storage capacity per stored good. */
+  storeCap: number;
+}
+
+export const BUILDING_TYPES: readonly BuildingType[] = [
+  { name: 'Small house', residents: 4, jobs: 0, maxHealth: 60, industry: 'none', slots: [3, 4, 5], storeCap: 0 },
+  { name: 'House', residents: 6, jobs: 0, maxHealth: 80, industry: 'none', slots: [1, 2], storeCap: 0 },
+  { name: 'Large house', residents: 12, jobs: 0, maxHealth: 120, industry: 'none', slots: [0], storeCap: 0 },
+  { name: 'Windmill', residents: 0, jobs: 3, maxHealth: 100, industry: 'mill', slots: [0], storeCap: 200 },
+  { name: 'Sawmill', residents: 0, jobs: 6, maxHealth: 120, industry: 'sawmill', slots: [0], storeCap: 400 },
+  { name: 'Woodcutter camp', residents: 0, jobs: 4, maxHealth: 50, industry: 'woodcutter', slots: [0], storeCap: 200 },
+  { name: 'Row house', residents: 5, jobs: 0, maxHealth: 70, industry: 'none', slots: [6, 7, 8, 9, 10, 11, 12, 13], storeCap: 0 },
+];
+
+/**
+ * Which sub-hex slots overlap on screen. Slot 0 takes the whole hex; 1-2 split it in two;
+ * 3-5 in three; 6-13 are two rows of four narrow terraced houses (towns).
+ */
+const ROW = [6, 7, 8, 9, 10, 11, 12, 13];
+export const SLOT_CONFLICTS: readonly (readonly number[])[] = [
+  [1, 2, 3, 4, 5, ...ROW], [0, 3, 5, ...ROW], [0, 4, 5, ...ROW], [0, 1, ...ROW], [0, 2, ...ROW], [0, 1, 2, ...ROW],
+  ...ROW.map(() => [0, 1, 2, 3, 4, 5]),
+];
+
+export interface Building {
+  /** Stable id (never reused), so panels and snapshots can follow a building across list changes. */
+  id: number;
+  kind: BuildingKind;
+  hex: number;
+  slot: number;
+  /** Cosmetic variant (roof, gable or ridge, chimney). */
+  variant: number;
+  /** Settlement it belongs to, or -1. Workers come from its settlement. */
+  settlement: number;
+  /** People who live here. */
+  residents: number;
+  /** People inside right now (residents at home plus visitors). */
+  inside: number;
+  /** Workers currently assigned (abstract: they are counted, not walked). */
+  workers: number;
+  health: number;
+  store: Partial<Record<StoreKey, number>>;
+}
+
+export function makeBuilding(id: number, kind: BuildingKind, hex: number, slot: number, variant: number, settlement: number, fill: number): Building {
+  const t = BUILDING_TYPES[kind];
+  const residents = Math.round(t.residents * fill);
+  return { id, kind, hex, slot, variant, settlement, residents, inside: residents, workers: 0, health: t.maxHealth, store: {} };
+}
+
+/** First free slot on a hex for a building kind, given the buildings already there. */
+export function freeSlot(existing: readonly Building[], kind: BuildingKind): number | undefined {
+  const taken = new Set(existing.map((b) => b.slot));
+  return BUILDING_TYPES[kind].slots.find((s) => !taken.has(s) && !SLOT_CONFLICTS[s].some((c) => taken.has(c)));
+}
