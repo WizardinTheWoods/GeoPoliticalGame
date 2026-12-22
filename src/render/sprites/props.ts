@@ -57,6 +57,10 @@ export interface Prop {
   /** Shadow canvas offset relative to the sprite's top-left. */
   sx: number;
   sy: number;
+  /** Chimney top (sprite pixels): smoke is drawn rising from here, live. */
+  smoke?: [number, number];
+  /** Forge or hearth (sprite pixels): a flickering glow is drawn here, live. */
+  glow?: [number, number];
 }
 
 /** Shadow: each opaque pixel at height z above the base row lands at (+0.6z, +0.3z) on the ground. */
@@ -270,6 +274,7 @@ export function house(size: 0 | 1 | 2, variant: number): Prop {
   const walls = WALLS[size === 0 ? (variant >> 3) % 3 === 2 ? 2 : 0 : (variant >> 3) % 3];
   const gable = size < 2 && (variant & 1) === 1;
   const chimney = (variant & 4) !== 0 || size === 2;
+  let smoke: [number, number] | undefined;
   const S = size === 0 ? 2 : 3;
   const jut = U > 0 ? 1 : 0;
   const top = 3;
@@ -312,6 +317,7 @@ export function house(size: 0 | 1 | 2, variant: number): Prop {
     const cxm = ux0 + Math.round(uW * 0.72);
     p.rect(cxm, roofTop - 2, 2, 3, STONE);
     p.set(cxm, roofTop - 2, rgb('#4e4a44'));
+    smoke = [cxm, roofTop - 3];
   }
   // Upper floor (jetty) over the ground floor, with a dark beam between them.
   if (U > 0) {
@@ -323,7 +329,7 @@ export function house(size: 0 | 1 | 2, variant: number): Prop {
   for (let x = x0; x < x0 + W + S; x++) p.set(x, wallTop + U + H - 1, x >= x0 + W ? shadeOf(STONE, 0.8) : STONE);
   weather(p, 0, 0, w, h, variant + 99);
   p.outline('#1a120c', 210);
-  return makeProp(p.canvas(), Math.floor(x0 + (W + S) / 2), h - 2);
+  return { ...makeProp(p.canvas(), Math.floor(x0 + (W + S) / 2), h - 2), smoke };
 }
 
 /** A narrow terraced town house: tall, steep gable, jettied upper floor. Rows of them line streets. */
@@ -637,12 +643,137 @@ export function oxCart(variant: number): Prop {
   return makeProp(p.canvas(), 13, 11);
 }
 
+// ---- Race restyling ------------------------------------------------------------------
+// Workplaces (mills, butchers, smithies, camps, corrals) are drawn once in the human style, then
+// restyled per race: every pixel close to a known material colour (roof, wall, timber, wood,
+// stone) is recoloured to the race's material, keeping its brightness so shading and weathering
+// survive; then race trim is added along the roofline and the walls.
+
+type Material = 'roof' | 'wall' | 'timber' | 'wood' | 'stone' | 'keep';
+const MATERIAL_SOURCES: [RGB, Material][] = [
+  ...ROOFS.flat().map((c) => [c, 'roof'] as [RGB, Material]),
+  ...WALLS.flatMap((w) => [[w.wall, 'wall'], [w.shade, 'wall'], [w.timber, 'timber']] as [RGB, Material][]),
+  [STONE, 'stone'], [rgb('#6e4e30'), 'wall'], [rgb('#5a3e24'), 'wood'], [rgb('#4a3622'), 'wood'], [rgb('#7a5a36'), 'wood'],
+  [rgb('#6e5032'), 'wood'],
+  // Left as they are: trodden earth, hay, cut log ends, metal, water.
+  ...['#6e5236', '#7c5e3e', '#c8a85a', '#c8a46a', '#e0c08a', '#b8bcc0', '#4f9fc4', '#6fb6d6', '#d8c090'].map((c) => [rgb(c), 'keep'] as [RGB, Material]),
+];
+const lum = (c: RGB) => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+/** Reference brightness per material: the average of its source colours. */
+const MATERIAL_REF: Record<Material, number> = (() => {
+  const sum: Record<string, [number, number]> = {};
+  for (const [c, m] of MATERIAL_SOURCES) { if (m === 'keep') continue; const e = sum[m] ?? [0, 0]; e[0] += lum(c); e[1]++; sum[m] = e; }
+  return Object.fromEntries(Object.entries(sum).map(([m, [t, n]]) => [m, t / n])) as Record<Material, number>;
+})();
+
+export type RaceStyle = 'elf' | 'orc' | 'dwarf';
+const RACE_MATERIALS: Record<RaceStyle, { roof: string[]; wall: string; timber: string; wood: string; stone: string; outline: string }> = {
+  // Elves: living leaf roofs (green or autumn gold), pale birch walls, silvered timber.
+  elf: { roof: ['#4a8a3c', '#9a8a34', '#3e7a4a'], wall: '#bdb596', timber: '#8e8874', wood: '#a08a64', stone: '#7c8a6a', outline: '#16220f' },
+  // Orcs: stitched hides and dark fur, mud walls, blackened wood.
+  orc: { roof: ['#7c5a3c', '#5c4a3a', '#6e4a34'], wall: '#6c5640', timber: '#2c2018', wood: '#4c3624', stone: '#57524a', outline: '#140c08' },
+  // Dwarves: slate and copper-green roofs, dressed stone walls, iron for timber.
+  dwarf: { roof: ['#4c525c', '#5a7a6c', '#5a4e48'], wall: '#8e8678', timber: '#3c3d44', wood: '#5c4c3c', stone: '#7a7468', outline: '#121112' },
+};
+
+const TRIM_PAD = 4;
+
+/** Recolour a human-style prop's materials for a race and add race trim. */
+export function restyle(prop: Prop, race: RaceStyle, seed: number): Prop {
+  const src = prop.sprite, w = src.width, h0 = src.height, h = h0 + TRIM_PAD;
+  const data = ctx2d(src).getImageData(0, 0, w, h0).data;
+  const M = RACE_MATERIALS[race];
+  const roofCol = rgb(M.roof[Math.floor(hash2(seed, 7, 41) * M.roof.length)]);
+  const target: Record<Material, RGB> = { roof: roofCol, wall: rgb(M.wall), timber: rgb(M.timber), wood: rgb(M.wood), stone: rgb(M.stone), keep: [0, 0, 0] };
+  const p = new Pix(w, h);
+  const mat = new Int8Array(w * h).fill(-1); // material index per pixel, -1 = untouched
+  const KINDS: Material[] = ['roof', 'wall', 'timber', 'wood', 'stone'];
+  for (let y = 0; y < h0; y++) for (let x = 0; x < w; x++) {
+    const o = (y * w + x) * 4;
+    if (data[o + 3] < 255) continue; // drop the old outline; a new one is drawn at the end
+    const c: RGB = [data[o], data[o + 1], data[o + 2]];
+    let best = 1e9, m: Material | null = null;
+    for (const [sc, sm] of MATERIAL_SOURCES) {
+      // Compare chroma-normalised colours too, so weathered (darkened) pixels still match.
+      const k = lum(c) / Math.max(1, lum(sc));
+      const d = (c[0] - sc[0] * k) ** 2 + (c[1] - sc[1] * k) ** 2 + (c[2] - sc[2] * k) ** 2 + ((1 - k) * 40) ** 2;
+      if (d < best) { best = d; m = sm; }
+    }
+    const y2 = y + TRIM_PAD;
+    if (m && m !== 'keep' && best < 500) {
+      const t = target[m], f = Math.max(0.5, Math.min(m === 'roof' ? 1.35 : 1.15, lum(c) / MATERIAL_REF[m]));
+      let col: RGB = [Math.min(255, t[0] * f), Math.min(255, t[1] * f), Math.min(255, t[2] * f)];
+      if (race === 'dwarf' && m === 'wall' && (y2 + (x >> 1)) % 3 === 0) col = shadeOf(col, 0.85); // dressed blocks
+      p.set(x, y2, col);
+      mat[y2 * w + x] = KINDS.indexOf(m);
+    } else p.set(x, y2, c);
+  }
+  // Roofline: the topmost roof pixel in each column.
+  const top: number[] = [];
+  for (let x = 0; x < w; x++) { let t = -1; for (let y = 0; y < h; y++) if (mat[y * w + x] === 0) { t = y; break; } top.push(t); }
+  const roofCols = top.map((t, x) => [x, t]).filter(([, t]) => t >= 0);
+  const wallPx: [number, number][] = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mat[y * w + x] === 1) wallPx.push([x, y]);
+  const r = (k: number) => hash2(seed, k, 977);
+  if (race === 'elf') {
+    // Leafy crowns spilling over the roof and vines down the walls; a lantern under the eave.
+    const leaves = LEAVES.green;
+    roofCols.forEach(([x, t], k) => {
+      if (r(k) < 0.45) { p.set(x, t - 1, leaves[2]); if (r(k + 50) < 0.5) p.set(x, t - 2, leaves[3]); }
+      else if (r(k) < 0.6) p.set(x, t - 1, leaves[1]);
+    });
+    for (let k = 0; k < Math.min(3, wallPx.length / 12); k++) {
+      const [vx, vy] = wallPx[Math.floor(r(k + 100) * wallPx.length)];
+      for (let d = 0; d < 3; d++) if (mat[(vy + d) * w + vx] === 1) p.set(vx, vy + d, leaves[d % 2 ? 1 : 2]);
+    }
+    if (roofCols.length) { const [lx, lt] = roofCols[roofCols.length - 1]; let y = lt; while (y < h - 1 && mat[y * w + lx] === 0) y++; p.set(lx, y, '#f2d878'); p.set(lx, y - 1, '#6a5a3a'); }
+  } else if (race === 'orc') {
+    // Bone horns at the roof ends, sharpened stakes along the ridge, red paint and a skull.
+    if (roofCols.length > 3) {
+      const [lx, lt] = roofCols[0], [rx, rt] = roofCols[roofCols.length - 1];
+      p.set(lx, lt - 1, '#e8dcc0'); p.set(lx - 1, lt - 2, '#e8dcc0'); p.set(lx - 1, lt - 3, '#f4ecd8');
+      p.set(rx, rt - 1, '#e8dcc0'); p.set(rx + 1, rt - 2, '#e8dcc0'); p.set(rx + 1, rt - 3, '#f4ecd8');
+    }
+    roofCols.forEach(([x, t], k) => { if (k > 1 && k < roofCols.length - 2 && k % 4 === 2) { p.set(x, t - 1, '#3a2616'); p.set(x, t - 2, '#5a3e24'); p.set(x, t - 3, '#d8ccb0'); } });
+    if (wallPx.length) {
+      const ys = wallPx.map(([, y]) => y), wy = Math.round((Math.min(...ys) + Math.max(...ys)) / 2);
+      for (const [x, y] of wallPx) if (y === wy && (x + seed) % 3 !== 0) p.set(x, y, '#9a2e22');
+      const [sx, sy] = wallPx[Math.floor(r(9) * wallPx.length)];
+      p.set(sx, sy, '#efe6d2'); p.set(sx + 1, sy, '#efe6d2'); p.set(sx, sy + 1, '#2a1e14');
+    }
+  } else {
+    // Iron ridge caps, a copper finial, and glowing runes cut into the stone.
+    roofCols.forEach(([x, t], k) => { if (k % 2 === 0) p.set(x, t - 1, '#55565e'); });
+    if (roofCols.length) { const [fx, ft] = roofCols[Math.floor(roofCols.length / 2)]; p.set(fx, ft - 2, '#c07a3a'); p.set(fx, ft - 3, '#e09a4a'); }
+    for (let k = 0; k < Math.min(3, wallPx.length / 15); k++) {
+      const [rx, ry] = wallPx[Math.floor(r(k + 200) * wallPx.length)];
+      p.set(rx, ry, '#f0a040'); if (mat[(ry + 1) * w + rx] === 1) p.set(rx, ry + 1, '#c06a20');
+    }
+  }
+  p.outline(M.outline, 210);
+  const shift = (q?: [number, number]): [number, number] | undefined => q && [q[0], q[1] + TRIM_PAD];
+  return { ...makeProp(p.canvas(), prop.ax, prop.ay + TRIM_PAD), smoke: shift(prop.smoke), glow: shift(prop.glow) };
+}
+
+/** Race versions of the shared workplaces (houses have their own race art). */
+export interface RaceWork { sawmill: Prop[]; animalSawmill: Prop[]; butcher: Prop[]; corral: Prop[]; woodcutter: Prop[]; blacksmith: Prop[]; windmill: (Prop & { hubX: number; hubY: number })[] }
+
+function raceWork(base: Omit<RaceWork, never>, race: RaceStyle): RaceWork {
+  const re = (list: Prop[], salt: number) => list.map((q, v) => restyle(q, race, salt + v));
+  return {
+    sawmill: re(base.sawmill, 10), animalSawmill: re(base.animalSawmill, 20), butcher: re(base.butcher, 30),
+    corral: re(base.corral, 40), woodcutter: re(base.woodcutter, 50), blacksmith: re(base.blacksmith, 60),
+    windmill: base.windmill.map((t, v) => ({ ...restyle(t, race, 70 + v), hubX: t.hubX, hubY: t.hubY + TRIM_PAD })),
+  };
+}
+
 // ---- Race architecture ---------------------------------------------------------------
 // Elves, orcs and dwarves use the same building types as humans (same residents and jobs) but
 // build their homes differently: elves in the trees, orcs in hide huts, dwarves in squat stone.
 
 /** An elven tree house: a great tree with a round wooden hut and platform in its canopy. */
 export function treeHouse(size: 0 | 1 | 2, variant: number, narrow = false): Prop {
+  if (narrow) return elfGroveHouse(variant);
   const W = narrow ? 9 : [14, 18, 24][size], H = narrow ? 20 : [22, 27, 33][size];
   const p = new Pix(W, H);
   const cx = Math.floor(W / 2);
@@ -673,8 +804,40 @@ export function treeHouse(size: 0 | 1 | 2, variant: number, narrow = false): Pro
   return makeProp(p.canvas(), cx, H - 2);
 }
 
+/**
+ * Town elf house: a slender trunk under a wide crown that overlaps its neighbours, so a row of
+ * them reads as one canopy; a small round hut hides in the leaves with a lit window.
+ */
+function elfGroveHouse(variant: number): Prop {
+  const W = 13, H = 21;
+  const p = new Pix(W, H);
+  const cx = 6;
+  const leaves = [LEAVES.green, LEAVES.deep, LEAVES.birch][variant % 3];
+  const bark = ['#5a4230', '#7a5c40', '#9a7a58'].map(rgb);
+  for (let y = 10; y < H - 1; y++) { p.set(cx - 1, y, bark[2]); p.set(cx, y, bark[1]); }
+  p.set(cx - 2, H - 2, bark[1]); p.set(cx + 1, H - 2, bark[0]);
+  // Crown: lumpy ellipse, lit from the upper left.
+  const cy = 6, rx = 6.2, ry = 5.4;
+  for (let y = 0; y < 13; y++) for (let x = 0; x < W; x++) {
+    const dx = (x - cx) / rx, dy = (y - cy) / ry;
+    const d = dx * dx + dy * dy + (hash2(x, y, variant + 90) - 0.5) * 0.3;
+    if (d > 1) continue;
+    const lit = dx + dy < -0.5 ? 3 : dx + dy < 0.1 ? 2 : dx + dy < 0.7 ? 1 : 0;
+    p.set(x, y, leaves[lit]);
+  }
+  // A round hut in the crown: plank wall band, leaf roof, lit window, a little balcony rail.
+  for (let x = cx - 2; x <= cx + 2; x++) for (let y = 8; y <= 10; y++) p.set(x, y, x % 2 ? '#a08058' : '#8a6a44');
+  for (let x = cx - 3; x <= cx + 3; x++) p.set(x, 7, '#6a8a36');
+  p.set(cx + 1, 9, WINDOW_LIT); p.set(cx - 1, 9, '#3a2a1a');
+  for (let x = cx - 3; x <= cx + 3; x += 2) p.set(x, 11, '#c8a46a');
+  if (variant & 1) { p.set(cx + 4, 10, '#f2d878'); p.set(cx + 4, 9, '#6a5a3a'); } // hanging lantern
+  p.outline('#14200e', 190);
+  return makeProp(p.canvas(), cx, H - 2);
+}
+
 /** An orc hut: a hide tent over poles, tusks and a skull by the door, a smoky fire pit. */
 export function orcHut(size: 0 | 1 | 2, variant: number, narrow = false): Prop {
+  if (narrow) return orcCampTent(variant);
   const W = narrow ? 8 : [12, 15, 20][size], H = narrow ? 11 : [11, 13, 16][size];
   const p = new Pix(W, H);
   const hide = (variant & 1 ? ['#5a3a22', '#74502e', '#8e663c'] : ['#4e3626', '#6a4a32', '#86603e']).map(rgb);
@@ -698,31 +861,113 @@ export function orcHut(size: 0 | 1 | 2, variant: number, narrow = false): Prop {
   for (let x = cx - 3; x <= cx + 3; x++) if (x !== cx) p.set(x, top + Math.floor((base - top) * 0.5), '#9a2e22');
   if (size > 0) { p.set(W - 2, base, '#c86a2a'); p.set(W - 2, base - 1, '#f0b040'); p.set(W - 3, base, '#5a4a3a'); }
   p.outline('#140c08', 200);
+  const prop = makeProp(p.canvas(), cx, base);
+  return size > 0 && !narrow ? { ...prop, smoke: [W - 2, base - 2], glow: [W - 2, base - 1] } : prop;
+}
+
+/**
+ * Town orc dwelling: a tall, narrow hide tent. Hides, heights, pole tops and paint vary so a
+ * packed war camp reads as many tents rather than one block; some carry a skull totem.
+ */
+function orcCampTent(variant: number): Prop {
+  const W = 10, H = 15;
+  const p = new Pix(W, H);
+  const hides = [['#6a4a30', '#8a6440', '#a88052'], ['#5e4632', '#7c5e42', '#98785a'], ['#74543a', '#94704a', '#b08a5c'], ['#4e3a2a', '#6a4e36', '#86664a']][variant % 4].map(rgb);
+  const top = 2 + (variant % 3), base = H - 2, cx = 4;
+  for (let y = top + 1; y <= base; y++) {
+    const hw = ((y - top) / (base - top)) * 4;
+    for (let x = Math.round(cx - hw); x <= Math.round(cx + hw); x++) {
+      const tone = x < cx - hw / 3 ? 2 : x > cx + hw / 3 ? 0 : 1;
+      p.set(x, y, (y + (variant & 1)) % 4 === 0 && hash2(x, y, variant) > 0.4 ? shadeOf(hides[tone], 0.8) : hides[tone]);
+    }
+  }
+  const pole = 2 + (variant % 2);
+  p.line(cx - 1, top + 1, cx - 1 - pole, top - pole + 1, '#3a2616'); p.line(cx + 1, top + 1, cx + 1 + pole, top - pole + 1, '#3a2616');
+  p.rect(cx - 1, base - 2, 2, 3, '#1c140e'); p.set(cx + 1, base - 2, hides[2]);
+  if (variant % 3 === 1) { const py = top + 3 + (variant % 2); p.set(cx - 1, py, '#9a2e22'); p.set(cx, py, '#9a2e22'); p.set(cx + 1, py, '#9a2e22'); }
+  if (variant % 3 === 2) { p.set(cx + 1, top + 4, '#9a2e22'); p.set(cx + 2, top + 5, '#9a2e22'); }
+  if (variant % 4 === 3) { p.line(W - 1, base, W - 1, base - 5, '#4a3020'); p.set(W - 1, base - 6, '#efe6d2'); p.set(W - 2, base - 6, '#efe6d2'); p.set(W - 2, base - 5, '#2a1e14'); }
+  p.outline('#140c08', 190);
   return makeProp(p.canvas(), cx, base);
 }
 
-/** A dwarf house: squat stone walls, a heavy slate roof, a round door, banded with iron. */
+/**
+ * A dwarf house dug into a hillside: a turf-covered mound with a dressed-stone front, a round
+ * iron-banded door, a lit window either side, and a stone chimney poking through the grass.
+ * `narrow` is the town version: a tall stone front in a row of them, the hill behind shared.
+ */
 export function dwarfHouse(size: 0 | 1 | 2, variant: number, narrow = false): Prop {
-  const W = narrow ? 5 : [11, 14, 19][size], D = narrow ? 4 : [4, 5, 6][size], Hh = narrow ? 5 : [4, 4, 5][size], S = narrow ? 1 : 2;
-  const w = W + S + 2, h = D + Hh + 4;
-  const p = new Pix(w, h);
-  const roof = ROOFS[3];
-  const stone = (variant & 1 ? ['#6e6a62', '#857f74', '#9a9488'] : ['#646058', '#7a756b', '#908a7e']).map(rgb);
-  for (let r = 0; r < D; r++) for (let x = 0; x <= W + S; x++) p.set(x, 2 + r, roof[r === 0 ? 3 : x > W ? 0 : r % 2 ? 2 : 1]);
-  const wy = 2 + D;
-  for (let y = wy; y < wy + Hh; y++) {
-    for (let x = 1; x < W; x++) p.set(x, y, ((y + (x >> 1)) % 2 === 0) ? stone[1] : stone[2]);
-    for (let x = W; x < W + S; x++) p.set(x, y, stone[0]);
+  if (narrow) return dwarfRowFront(variant);
+  const W = narrow ? 7 : [13, 17, 22][size], H = narrow ? 12 : [10, 12, 14][size];
+  const p = new Pix(W + 2, H + 2);
+  const grass = (variant & 1 ? ['#3e5a26', '#4e6e2e', '#5e8236', '#729840'] : ['#425e28', '#527230', '#628838', '#789e44']).map(rgb);
+  const earth = rgb('#5a4630');
+  const st = (variant & 2 ? ['#5c5952', '#77736a', '#8e897e', '#a49f92'] : ['#605a50', '#7a7468', '#928b7c', '#a8a090']).map(rgb);
+  const cx = W / 2, base = H;
+  // Turf mound: a half-ellipse of grass, lit from the upper left, with a dark earth rim at the foot.
+  for (let y = 0; y <= base; y++) for (let x = 0; x <= W; x++) {
+    const dx = (x - cx) / (W / 2 + 0.5), dy = (y - base) / (base * (narrow ? 1.05 : 0.95));
+    const d = dx * dx + dy * dy;
+    if (d > 1) continue;
+    const lit = dx + dy * 0.8 < -0.75 ? 3 : dx + dy * 0.8 < -0.25 ? 2 : dx < 0.45 ? 1 : 0;
+    p.set(x, y, hash2(x, y, variant + 31) > 0.86 ? grass[Math.max(0, lit - 1)] : grass[lit]);
+    if (d > 0.82 && y >= base - 1) p.set(x, y, earth);
   }
-  for (let x = 1; x < W + S; x++) p.set(x, wy, '#4a4640'); // iron band under the eave
-  // Round-topped door and a small glowing window.
-  const dx = Math.floor(W / 2) - 1;
-  p.rect(dx, wy + Hh - 3, 3, 3, '#3a2618'); p.set(dx + 1, wy + Hh - 4, '#3a2618'); p.set(dx + 2, wy + Hh - 2, '#c8a050');
-  if (!narrow) p.set(2, wy + 1, WINDOW_LIT); if (size > 0) p.set(W - 3, wy + 1, WINDOW_DARK);
-  // Stout chimney.
-  p.rect(Math.max(1, W - 3), 0, 2, 3, stone[0]);
-  p.outline('#14120e', 210);
-  return makeProp(p.canvas(), Math.floor((W + S) / 2), h - 2);
+  // Stone front: a flat face cut into the mound, with a lintel.
+  const fw = narrow ? 5 : Math.round(W * 0.62), fh = narrow ? 8 : Math.round(H * 0.58);
+  const fx = Math.round(cx - fw / 2), fy = base - fh + 1;
+  for (let y = fy; y <= base; y++) for (let x = fx; x < fx + fw; x++) {
+    const block = ((y - fy) % 2 === 0 ? (x - fx) % 3 === 0 : (x - fx + 1) % 3 === 0);
+    p.set(x, y, x === fx ? st[3] : x === fx + fw - 1 ? st[0] : block ? st[1] : st[2]);
+  }
+  for (let x = fx - 1; x <= fx + fw; x++) p.set(x, fy - 1, x === fx - 1 ? st[3] : st[1]); // lintel
+  // Round door with iron bands and a brass knob.
+  const dw = narrow ? 3 : 3 + (size > 1 ? 1 : 0), dh = narrow ? 4 : 4 + size;
+  const dx0 = Math.round(cx - dw / 2);
+  for (let y = base - dh + 1; y <= base; y++) for (let x = dx0; x < dx0 + dw; x++) {
+    const corner = y === base - dh + 1 && (x === dx0 || x === dx0 + dw - 1);
+    if (!corner) p.set(x, y, (y - (base - dh)) % 2 === 0 ? '#3a3d44' : '#5a3a22');
+  }
+  p.set(dx0 + dw - 1, base - 1, '#e0b040');
+  // Lit windows either side (round, warm), and the step.
+  if (!narrow) {
+    for (const wx of [fx + 1, fx + fw - 2]) { p.set(wx, base - dh + 2, WINDOW_LIT); p.set(wx, base - dh + 3, '#8a6a30'); }
+  } else p.set(fx + fw - 2, fy + 1, WINDOW_LIT);
+  for (let x = dx0 - 1; x <= dx0 + dw; x++) p.set(x, base + 1, st[1]);
+  // Chimney through the turf, with a copper cap.
+  const chx = Math.round(cx + W * (narrow ? 0.05 : 0.22)), chy = narrow ? 0 : Math.max(0, Math.round(base * 0.12));
+  p.rect(chx, chy, 2, 3, st[1]); p.set(chx + 1, chy, st[0]); p.set(chx, chy - 1, '#b07a3a'); p.set(chx + 1, chy - 1, '#8a5a2a');
+  // A lantern on a post for the bigger halls.
+  if (size === 2 && !narrow) { p.line(fx - 2, base, fx - 2, base - 4, '#3a3d44'); p.set(fx - 2, base - 5, '#f2c860'); }
+  p.outline('#121410', 210);
+  return { ...makeProp(p.canvas(), Math.round(cx), base + 1), smoke: [chx, chy - 2] };
+}
+
+/** Town dwarf house: a narrow dressed-stone front under a turf cap; rows of them form a terrace. */
+function dwarfRowFront(variant: number): Prop {
+  const W = 8, H = 14;
+  const p = new Pix(W + 1, H + 1);
+  const st = (variant & 2 ? ['#5c5952', '#77736a', '#8e897e', '#a49f92'] : ['#605a50', '#7a7468', '#928b7c', '#a8a090']).map(rgb);
+  const grass = ['#425e28', '#527230', '#628838', '#789e44'].map(rgb);
+  const top = 4;
+  for (let y = top; y < H; y++) for (let x = 0; x < W; x++) {
+    const block = ((y - top) % 2 === 0 ? x % 3 === 0 : (x + 1) % 3 === 0);
+    p.set(x, y, x === 0 ? st[3] : x === W - 1 ? st[0] : block ? st[1] : st[2]);
+  }
+  // Turf cap: a rounded green lip over the front.
+  for (let x = 0; x < W; x++) {
+    const bump = hash2(x, variant, 13) > 0.5 ? 1 : 0;
+    for (let y = top - 2 - bump; y < top; y++) p.set(x, y, grass[y === top - 2 - bump ? 3 : x < W / 2 ? 2 : 1]);
+    p.set(x, top, grass[0]);
+  }
+  // Round door, a lit slit window, a corbel band.
+  p.rect(2, H - 4, 3, 4, '#5a3a22'); p.set(2, H - 4, st[2]); p.set(4, H - 4, st[2]); p.rect(2, H - 2, 3, 1, '#3a3d44'); p.set(4, H - 2, '#e0b040');
+  p.set(5, top + 3, WINDOW_LIT); p.set(5, top + 4, '#8a6a30');
+  for (let x = 0; x < W; x++) p.set(x, top + 6, st[0]);
+  let smoke: [number, number] | undefined;
+  if (variant % 3 === 0) { p.rect(6, 0, 1, 3, st[1]); p.set(6, 0, '#b07a3a'); smoke = [6, -1]; }
+  p.outline('#121410', 200);
+  return { ...makeProp(p.canvas(), 4, H - 1), smoke };
 }
 
 /** A castle carved into a mountain: a stone keep between two towers, crenellations, a banner. */
@@ -771,7 +1016,7 @@ export function blacksmithShop(variant: number): Prop {
   p.rect(10, 13, 3, 1, '#4a4e56'); p.set(11, 14, '#3a3e46'); p.set(9, 13, '#4a4e56');
   for (const x of [14, 15]) { p.line(x, 9, x, 13, '#c9ced6'); p.set(x, 14, '#7a5a36'); }
   p.outline('#14120e', 200);
-  return makeProp(p.canvas(), 7, 15);
+  return { ...makeProp(p.canvas(), 7, 15), smoke: [11, -1], glow: [5, 12] };
 }
 
 /** Mine: a timber-framed adit into rock, a mine cart on rails and a heap of ore. */
@@ -797,45 +1042,200 @@ export function mineEntrance(variant: number): Prop {
   return makeProp(p.canvas(), 9, 14);
 }
 
-/** Map-scale soldiers and archers, coloured by race and faction. */
+/** Map-scale soldiers and archers, coloured by race and faction, with two walking frames. */
 const RACE_LOOK = {
-  human: { skin: '#e9c4a0', hair: '#3a2616', h: 9 },
-  elf: { skin: '#f0dcc4', hair: '#e8d070', h: 10 },
-  orc: { skin: '#6a8a3a', hair: '#1c1612', h: 10 },
-  dwarf: { skin: '#e0b090', hair: '#a8582a', h: 7 },
+  human: { skin: '#e9c4a0', hair: '#4a2e1a' },
+  elf: { skin: '#f2dfc8', hair: '#e8d27a' },
+  orc: { skin: '#6e8e3c', hair: '#1c1612' },
+  dwarf: { skin: '#e2b494', hair: '#b0602c' },
 } as const;
 export type RaceLook = keyof typeof RACE_LOOK;
 
-export function unitSprite(race: RaceLook, color: string, archer: boolean): Prop {
+/**
+ * A soldier or archer facing right. Each race has its own silhouette: humans in kettle helms and
+ * tabards with spear and kite shield (archers: hood, quiver, longbow); elves tall and slim with
+ * flowing hair, a leaf helm and a glaive (archers: a tall recurve bow); orcs hulking with spiked
+ * pauldrons, tusks and a cleaver (archers: a crude short bow); dwarves squat with horned helms,
+ * long beards, axe and round shield (archers: a crossbow). The tabard is the faction colour.
+ * `frame` 0/1 are the two walking poses (feet together / striding, with a one-pixel bob).
+ */
+export function unitSprite(race: RaceLook, color: string, archer: boolean, frame = 0): Prop {
   const L = RACE_LOOK[race];
-  const w = 8, h = L.h;
-  const p = new Pix(w, h);
-  const cx = 2;
-  const helm = race === 'orc' ? '#3a2e26' : race === 'elf' ? '#5a7a3a' : '#8a8e96';
-  p.rect(cx, 0, 2, 1, archer && race === 'elf' ? L.hair : helm);
-  p.rect(cx, 1, 2, 1, L.skin);
-  if (race === 'elf') { p.set(cx - 1, 1, L.skin); p.set(cx + 2, 1, L.skin); } // pointed ears
-  if (race === 'orc') { p.set(cx, 2, '#efe6d2'); p.set(cx + 1, 2, '#efe6d2'); } // tusks
-  const body = race === 'dwarf' ? 2 : race === 'human' ? 3 : 4;
-  const by = race === 'orc' ? 3 : 2;
-  p.rect(cx - 1, by, 4, body, color);
-  if (race === 'dwarf') { p.rect(cx, 2, 2, 2, L.hair); } // beard
-  p.set(cx - 1, by + body - 1, L.skin);
-  const ly = by + body;
-  for (let y = ly; y < h - 1; y++) { p.set(cx, y, '#3d3226'); p.set(cx + 1, y, '#3d3226'); }
-  p.set(cx - 1, h - 1, '#2a2018'); p.set(cx + 2, h - 1, '#2a2018');
-  if (archer) {
-    // Bow: an arc in front, string behind.
-    for (let y = 0; y < Math.min(h - 1, 7); y++) p.set(cx + 4 - (y === 0 || y === 6 ? 1 : 0), y + 1, '#8a5a2a');
-    p.line(cx + 3, 1, cx + 3, Math.min(h - 2, 7), '#d8d0c0');
+  const tab = rgb(color), tabD = shadeOf(tab, 0.68), tabL: RGB = [Math.min(255, tab[0] * 1.25 + 20), Math.min(255, tab[1] * 1.25 + 20), Math.min(255, tab[2] * 1.25 + 20)];
+  const skin = rgb(L.skin), skinD = shadeOf(skin, 0.78), hair = rgb(L.hair);
+  const steel = rgb('#a8b0ba'), steelD = rgb('#6c737e'), steelL = rgb('#dfe4ea'), iron = rgb('#4a4e58');
+  const wood = rgb('#7a5430'), woodD = rgb('#4e341c'), boot = rgb('#2e241a');
+  const H = race === 'dwarf' ? 11 : race === 'human' ? 13 : 14;
+  const W = 15, p = new Pix(W, H);
+  const bob = frame === 1 ? 1 : 0; // upper body drops a pixel mid-stride
+  const feet = H - 1;
+  // Legs: two columns each; frame 1 strides (back foot back, front foot forward).
+  const legs = (x0: number, top: number, wide: boolean, trousers: RGB) => {
+    const lw = wide ? 2 : 1;
+    for (let y = top; y < feet; y++) {
+      const t = (y - top) / Math.max(1, feet - top);
+      const back = x0 - (frame === 1 ? Math.round(t * 1.5) : 0), front = x0 + lw + 1 + (frame === 1 ? Math.round(t * 1.5) : 0);
+      p.rect(back, y, lw, 1, shadeOf(trousers, 0.8)); p.rect(front, y, lw, 1, trousers);
+    }
+    const bx = x0 - (frame === 1 ? 2 : 0), fx = x0 + lw + 1 + (frame === 1 ? 2 : 0);
+    p.rect(bx - 1, feet, lw + 1, 1, boot); p.rect(fx, feet, lw + 1, 1, boot);
+  };
+  if (race === 'human') {
+    legs(5, 9, false, rgb('#5a4630'));
+    const y0 = bob;
+    p.rect(4, 4 + y0, 5, 5, tab); p.rect(4, 4 + y0, 1, 5, tabL); p.rect(8, 4 + y0, 1, 5, tabD);  // tabard
+    p.rect(5, 8 + y0, 3, 1, rgb('#3a2a1a')); p.set(6, 8 + y0, '#c8a040');                         // belt + buckle
+    p.set(9, 5 + y0, steelD); p.set(9, 6 + y0, skin);                                             // mailed arm, hand
+    p.rect(5, 1 + y0, 3, 3, skin); p.set(7, 2 + y0, '#1a1410'); p.set(5, 3 + y0, skinD);          // face
+    if (archer) {
+      p.rect(4, 0 + y0, 4, 2, rgb('#4e5a2e')); p.set(4, 2 + y0, rgb('#4e5a2e')); p.set(3, 3 + y0, rgb('#4e5a2e')); // hood
+      p.rect(2, 3 + y0, 2, 5, wood); p.set(2, 2 + y0, '#f0ece0'); p.set(3, 2 + y0, '#c83a2a');    // quiver + fletching
+      for (let y = 0; y <= 10; y++) p.set(11 + (y > 1 && y < 9 ? 1 : 0), y + y0, wood);         // longbow
+      p.line(11, 0 + y0, 11, 10 + y0, '#d8d0c0');
+    } else {
+      p.rect(4, 0 + y0, 5, 1, steel); p.rect(5, -1 + y0, 3, 1, steelL); p.set(3, 1 + y0, steelD); p.set(9, 1 + y0, steelD); // kettle helm
+      p.line(10, -1 + y0 + 1, 10, 11, wood); p.set(10, 0 + y0, steelL); p.set(10, 1 + y0, steel); // spear
+      p.rect(1, 4 + y0, 3, 4, tab); p.set(2, 8 + y0, tab); p.set(1, 4 + y0, steelL); p.rect(2, 5 + y0, 1, 2, '#f0ece0'); // kite shield
+    }
+  } else if (race === 'elf') {
+    legs(6, 9, false, rgb('#3e4e2e'));
+    const y0 = bob;
+    p.rect(5, 4 + y0, 4, 6, tab); p.rect(5, 4 + y0, 1, 6, tabL); p.rect(8, 4 + y0, 1, 6, tabD);
+    p.rect(3, 4 + y0, 2, 6, rgb('#3e6a34')); p.set(3, 9 + y0, rgb('#2e5028'));                  // cloak behind
+    p.set(6, 9 + y0, '#d8b850');                                                                   // gold clasp
+    p.rect(5, 1 + y0, 3, 3, skin); p.set(7, 2 + y0, '#2a3a5a'); p.set(8, 1 + y0, skin);            // face + pointed ear
+    p.rect(4, 1 + y0, 1, 5, hair); p.set(5, 1 + y0, hair);                                          // long hair
+    p.set(9, 6 + y0, skin);
+    if (archer) {
+      p.rect(5, 0 + y0, 3, 1, hair);
+      for (let y = -1; y <= 11; y++) { const bx = y < 1 || y > 9 ? 10 : y < 3 || y > 7 ? 11 : 12; p.set(bx, y + y0, y === -1 || y === 11 ? '#e8d8a0' : wood); } // recurve, gilded tips
+      p.line(10, y0, 10, 10 + y0, '#e8e4d8');
+      p.rect(3, 3 + y0, 1, 4, woodD); p.set(3, 2 + y0, '#f0ece0');
+    } else {
+      p.rect(5, 0 + y0, 3, 1, rgb('#a8b86a')); p.set(6, -1 + y0, rgb('#d8d890')); p.set(4, 0 + y0, rgb('#7a8a4a')); // leaf helm
+      p.line(10, 1 + y0, 10, 12, woodD); p.set(11, 0 + y0, steelL); p.set(11, 1 + y0, steel); p.set(10, 0 + y0, steelL); p.set(12, -1 + y0 + 1, steelL); // glaive
+    }
+  } else if (race === 'orc') {
+    legs(5, 9, true, rgb('#3a2e22'));
+    const y0 = bob;
+    p.rect(3, 4 + y0, 8, 5, skin); p.rect(3, 4 + y0, 1, 5, skinD);                                 // bulky torso
+    p.rect(4, 6 + y0, 6, 3, tab); p.rect(4, 8 + y0, 6, 1, tabD);                                   // war kilt / harness
+    p.line(4, 4 + y0, 9, 7 + y0, rgb('#3a2616'));                                                  // strap
+    p.rect(2, 3 + y0, 3, 2, iron); p.set(2, 2 + y0, '#d8ccb0'); p.rect(9, 3 + y0, 3, 2, iron); p.set(11, 2 + y0, '#d8ccb0'); // spiked pauldrons
+    p.rect(5, 0 + y0, 4, 4, skin); p.set(5, 3 + y0, skinD); p.set(8, 1 + y0, '#e83a1a');            // head, red eye
+    p.set(7, 3 + y0, '#f0e8d0'); p.set(8, 3 + y0, '#f0e8d0');                                       // tusks
+    p.set(6, -1 + y0 + 1, hair); p.rect(5, 0 + y0, 2, 1, hair);                                     // topknot
+    p.set(12, 6 + y0, skin);
+    if (archer) {
+      for (let y = 1; y <= 9; y++) p.set(13 - (y === 1 || y === 9 ? 1 : 0), y + y0, woodD);
+      p.line(12, 1 + y0, 12, 9 + y0, '#c8bca0');
+    } else {
+      p.line(12, 2 + y0, 12, 8 + y0, woodD);                                                         // cleaver haft
+      p.rect(13, 1 + y0, 2, 4, steel); p.set(14, 1 + y0, steelD); p.set(13, 5 + y0, steelD);        // blade
+    }
   } else {
-    // Spear (or an orc cleaver) and a round shield.
-    if (race === 'orc') { p.line(cx + 3, by - 1, cx + 3, by + 3, '#5a3e24'); p.rect(cx + 4, by - 1, 2, 2, '#9aa2ad'); }
-    else p.line(cx + 3, 0, cx + 3, h - 2, '#c9ced6');
-    p.rect(cx - 2, by + 1, 2, 2, race === 'dwarf' ? '#b08a3a' : '#6a4a2a');
+    legs(5, 8, true, rgb('#4a3a2a'));
+    const y0 = bob;
+    p.rect(3, 4 + y0, 8, 4, tab); p.rect(3, 4 + y0, 1, 4, tabL); p.rect(10, 4 + y0, 1, 4, tabD);    // broad body
+    p.rect(3, 7 + y0, 8, 1, rgb('#3a2a1a')); p.set(7, 7 + y0, '#d8a840');                           // belt
+    p.rect(5, 1 + y0, 4, 3, skin); p.set(8, 2 + y0, '#1a1410');                                     // face
+    p.rect(5, 3 + y0, 4, 4, hair); p.rect(6, 7 + y0, 2, 1, hair); p.set(5, 3 + y0, shadeOf(hair, 1.2)); // long beard
+    p.rect(4, 0 + y0, 6, 2, steel); p.rect(5, -1 + y0 + 1, 4, 1, steelL);                          // helm
+    p.set(3, 0 + y0, '#efe6d2'); p.set(2, -1 + y0 + 1, '#efe6d2'); p.set(10, 0 + y0, '#efe6d2'); p.set(11, -1 + y0 + 1, '#efe6d2'); // horns
+    p.set(11, 5 + y0, skin);
+    if (archer) {
+      p.line(10, 5 + y0, 14, 5 + y0, woodD); p.line(13, 3 + y0, 13, 7 + y0, steelD); p.set(14, 4 + y0, iron); p.set(14, 6 + y0, iron); // crossbow
+    } else {
+      p.line(12, 1 + y0, 12, 8 + y0, woodD);                                                         // axe haft
+      p.rect(13, 1 + y0, 2, 3, steel); p.set(11, 2 + y0, steel); p.set(14, 1 + y0, steelL);          // double blade
+      p.rect(0, 4 + y0, 3, 3, rgb('#9a6a2a')); p.set(1, 5 + y0, '#d8b850'); p.set(0, 4 + y0, rgb('#b88a3a')); // round shield + boss
+    }
   }
-  p.outline('#120e0a', 170);
-  return makeProp(p.canvas(), cx + 1, h - 1);
+  p.outline('#100c08', 190);
+  return makeProp(p.canvas(), 6, feet);
+}
+
+// ---- Boats -------------------------------------------------------------------------
+
+/** Foam at the bow and stern; two frames so the wake shimmers as the boat moves. */
+function wake(p: Pix, x0: number, x1: number, y: number, frame: number) {
+  for (let x = x0; x <= x1; x++) {
+    const on = (x + frame) % 3 !== 0;
+    if (x <= x0 + 2 || x >= x1 - 2 || on) p.set(x, y, x <= x0 + 1 || x >= x1 - 1 ? '#e8f4f8' : '#a8d4e4', 220);
+  }
+  p.set(x1 + 1, y - 1, '#e8f4f8', 200); p.set(x1 + 2, y, '#c8e4ee', 180);
+}
+
+/**
+ * A cog facing right: a round, clinker-built hull with a raised sterncastle, one mast with a
+ * striped square sail bellied by the wind, a pennant at the masthead, crew on deck.
+ */
+export function cogSprite(variant: number, frame: number): Prop {
+  const w = 30, h = 30;
+  const p = new Pix(w, h);
+  const hull = (variant & 1 ? ['#4a2e1a', '#64402a', '#7e5636', '#9a6e46'] : ['#3e2a1c', '#5a3e28', '#745234', '#8e6a44']).map(rgb);
+  const stripe = ['#a8342a', '#2a4a8a', '#3a6a3a', '#8a6a2a'][variant % 4];
+  const deck = 20, keel = 25;
+  // Hull: wider at the top, rounded bow (right) and a flat transom (left), clinker strakes.
+  for (let y = deck; y <= keel; y++) {
+    const t = (y - deck) / (keel - deck);
+    const xl = 3 + Math.round(t * 2), xr = 26 - Math.round(t * t * 5);
+    for (let x = xl; x <= xr; x++) p.set(x, y, hull[(y - deck) % 2 === 0 ? 3 - Math.min(3, Math.round(t * 2)) : 1]);
+  }
+  for (let x = 3; x <= 26; x++) p.set(x, deck, hull[3]); // gunwale
+  p.set(27, deck - 1, hull[2]); p.set(28, deck - 2, hull[2]); // stem post
+  // Sterncastle.
+  for (let y = 15; y < deck; y++) for (let x = 2; x <= 8; x++) p.set(x, y, x === 2 ? hull[3] : (x + y) % 2 ? hull[2] : hull[1]);
+  for (let x = 2; x <= 8; x += 2) p.set(x, 14, hull[3]);
+  p.set(5, 17, WINDOW_LIT);
+  // Mast, yard and sail (bellied: wider in the middle rows), stripes in the house colour.
+  p.line(15, 2, 15, deck - 1, '#4a3420');
+  p.line(8, 4, 22, 4, '#5a4028');
+  for (let y = 5; y <= 15; y++) {
+    const belly = Math.round(Math.sin(((y - 5) / 10) * Math.PI) * 2);
+    for (let x = 9 - (belly >> 1); x <= 21 + belly; x++) {
+      const band = Math.floor((x - 9) / 3) % 2 === 0;
+      p.set(x, y, band ? stripe : (x > 18 ? '#d8ccb0' : '#ece2c8'));
+    }
+  }
+  for (let x = 9; x <= 21; x++) p.set(x, 15, '#b8ab90');
+  // Rigging lines to bow and stern; pennant.
+  p.line(15, 2, 27, deck - 2, '#3a2a1a'); p.line(15, 3, 4, 14, '#3a2a1a');
+  p.rect(16, 1, 4, 1, stripe); p.set(20, 1, stripe); p.set(16, 2, stripe);
+  // Crew: a helmsman on the castle and a sailor at the bow.
+  p.set(4, 13, '#e2bc96'); p.set(4, 14, '#3f6aa3');
+  p.set(23, 18, '#e2bc96'); p.set(23, 19, '#8a3a2a');
+  // Cargo barrels on deck.
+  p.rect(18, 18, 2, 2, '#8a6236'); p.set(18, 18, '#a87a46');
+  wake(p, 2, 27, keel + 1, frame);
+  p.outline('#120c08', 200);
+  const prop = makeProp(p.canvas(), 15, keel);
+  return prop;
+}
+
+/**
+ * A river barge facing right: a long, low hull with cargo under a lashed canvas, a small square
+ * sail, and a bargeman with a pole at the stern.
+ */
+export function bargeSprite(variant: number, frame: number): Prop {
+  const w = 26, h = 16;
+  const p = new Pix(w, h);
+  const hull = ['#4e3420', '#6a4a2e', '#86623c'].map(rgb);
+  const deck = 10, keel = 12;
+  for (let y = deck; y <= keel; y++) for (let x = 2 + (y - deck); x <= 22 - (y - deck) * 2; x++) p.set(x, y, hull[y === deck ? 2 : y === keel ? 0 : 1]);
+  for (let x = 2; x <= 22; x += 3) p.set(x, deck + 1, hull[0]);
+  // Cargo under canvas, roped down.
+  for (let y = 6; y < deck; y++) for (let x = 7; x <= 17; x++) p.set(x, y, y === 6 ? '#d8ccaa' : (x % 4 === 0 ? '#8a7a5a' : '#bcae8a'));
+  for (let x = 8; x <= 16; x += 4) p.line(x, 6, x, deck - 1, '#5a4028');
+  // Little mast and furled-ish sail.
+  p.line(19, 0, 19, deck - 1, '#4a3420');
+  p.rect(18, 1, 4, 4, variant & 1 ? '#c8b890' : '#b8a070'); p.line(18, 1, 21, 1, '#5a4028');
+  // Bargeman with a pole.
+  p.set(4, 7, '#e2bc96'); p.set(4, 8, '#6a4a7a'); p.set(4, 9, '#6a4a7a');
+  p.line(2, 4, 6, 13, '#8a6a44');
+  wake(p, 2, 22, keel + 1, frame);
+  p.outline('#120c08', 200);
+  return makeProp(p.canvas(), 12, keel);
 }
 
 /** A faction banner on a pole (drawn live at settlement centres). */
@@ -884,7 +1284,11 @@ export interface PropAtlas {
   blacksmith: Prop[];
   mine: Prop[];
   /** units[race][archer ? 1 : 0] = [facing right, facing left]. */
-  units: Record<RaceLook, [[Prop, Prop], [Prop, Prop]]>;
+  /** units[race][archer?1:0][walk frame][facing left?1:0] */
+  units: Record<RaceLook, [Prop, Prop][][]>;
+  raceWork: Record<RaceStyle, RaceWork>;
+  /** boats.ship / boats.riverBoat [variant][wake frame][facing left?1:0] */
+  boats: Record<'ship' | 'riverBoat', [Prop, Prop][][]>;
   banners: Record<RaceLook, Prop>;
 }
 
@@ -898,11 +1302,22 @@ export function mirrored(p: Prop): Prop {
     x.translate(c.width, 0); x.scale(-1, 1); x.drawImage(c, 0, 0);
     return o;
   };
-  return makeProp(flip(p.sprite), p.sprite.width - 1 - p.ax, p.ay);
+  const fx = (q?: [number, number]): [number, number] | undefined => q && [p.sprite.width - 1 - q[0], q[1]];
+  return { ...makeProp(flip(p.sprite), p.sprite.width - 1 - p.ax, p.ay), smoke: fx(p.smoke), glow: fx(p.glow) };
 }
 
 export function buildPropAtlas(): PropAtlas {
+  const a = buildBaseAtlas();
+  const base = { sawmill: a.sawmill, animalSawmill: a.animalSawmill, butcher: a.butcher, corral: a.corral, woodcutter: a.woodcutter, blacksmith: a.blacksmith, windmill: a.windmill };
+  return { ...a, raceWork: { elf: raceWork(base, 'elf'), orc: raceWork(base, 'orc'), dwarf: raceWork(base, 'dwarf') } };
+}
+
+function buildBaseAtlas(): Omit<PropAtlas, 'raceWork'> {
   return {
+    boats: {
+      ship: range(4).map((v) => [0, 1].map((fr) => { const b = cogSprite(v, fr); return [b, mirrored(b)] as [Prop, Prop]; })),
+      riverBoat: range(2).map((v) => [0, 1].map((fr) => { const b = bargeSprite(v, fr); return [b, mirrored(b)] as [Prop, Prop]; })),
+    },
     broadleaf: range(6).map((k) => broadleaf(100 + k, k % 3 === 0 ? LEAVES.deep : LEAVES.green)),
     autumn: range(3).map((k) => broadleaf(200 + k, LEAVES.autumn)),
     birch: range(3).map((k) => broadleaf(300 + k, LEAVES.birch, true)),
@@ -942,9 +1357,9 @@ export function buildPropAtlas(): PropAtlas {
     castle: range(2).map((v) => castle(v, RACE_COLORS.dwarf)),
     blacksmith: range(2).map((v) => blacksmithShop(v)),
     mine: range(2).map((v) => mineEntrance(v)),
-    units: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, [false, true].map((archer) => {
-      const u = unitSprite(r, RACE_COLORS[r], archer); return [u, mirrored(u)];
-    })])) as PropAtlas['units'],
+    units: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, [false, true].map((archer) => [0, 1].map((fr) => {
+      const u = unitSprite(r, RACE_COLORS[r], archer, fr); return [u, mirrored(u)] as [Prop, Prop];
+    }))])) as PropAtlas['units'],
     banners: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, bannerSprite(RACE_COLORS[r])])) as PropAtlas['banners'],
   };
 }

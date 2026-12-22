@@ -25,6 +25,16 @@ export function buildingProp(a: PropAtlas, kind: number, variant: number, race: 
   if (race !== 'human') {
     if (kind === BUILDING.ROW_HOUSE) return a.raceRow[race][variant % 8];
     if (kind === BUILDING.HOUSE_SMALL || kind === BUILDING.HOUSE || kind === BUILDING.HOUSE_LARGE) return a.raceHouse[race][kind][variant % 8];
+    const r = a.raceWork[race];
+    switch (kind) {
+      case BUILDING.BLACKSMITH: return r.blacksmith[variant % r.blacksmith.length];
+      case BUILDING.WINDMILL: return r.windmill[variant % r.windmill.length];
+      case BUILDING.SAWMILL: return r.sawmill[variant % r.sawmill.length];
+      case BUILDING.ANIMAL_SAWMILL: return r.animalSawmill[variant % r.animalSawmill.length];
+      case BUILDING.BUTCHER: return r.butcher[variant % r.butcher.length];
+      case BUILDING.CORRAL: return r.corral[variant % r.corral.length];
+      case BUILDING.WOODCUTTER: return r.woodcutter[variant % r.woodcutter.length];
+    }
   }
   switch (kind) {
     case BUILDING.CASTLE: return a.castle[variant % a.castle.length];

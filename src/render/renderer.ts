@@ -56,6 +56,9 @@ export class MapRenderer {
   readonly ground: GroundContext;
   private readonly buildingsByHex = new Map<number, number[]>();
   private readonly windmills: { x: number; y: number; phase: number }[] = [];
+  /** Chimneys and forges of standing buildings, in world pixels (from the props' smoke/glow points). */
+  private readonly chimneys: { x: number; y: number; phase: number }[] = [];
+  private readonly forges: { x: number; y: number; phase: number }[] = [];
   private readonly wheels: { x: number; y: number; phase: number }[] = [];
   private readonly gins: { x: number; y: number; id: number; phase: number }[] = [];
   /** Draft animals per building id, from the latest sim snapshot (animal sawmills show their ox). */
@@ -85,14 +88,26 @@ export class MapRenderer {
     const view = this.view, props = this.props;
     this.buildingsByHex.clear();
     this.windmills.length = 0;
+    this.chimneys.length = 0;
+    this.forges.length = 0;
     this.wheels.length = 0;
     this.gins.length = 0;
     view.buildings.forEach((b, k) => {
       const list = this.buildingsByHex.get(b.hex) ?? [];
       list.push(k);
       this.buildingsByHex.set(b.hex, list);
+      {
+        const prop = buildingProp(props, b.kind, b.variant, view.raceOf(b));
+        if (prop.smoke || prop.glow) {
+          const [ax, ay] = this.buildingAnchor(b);
+          if (prop.smoke) this.chimneys.push({ x: ax - prop.ax + prop.smoke[0] + 1, y: ay - prop.ay + prop.smoke[1], phase: hash2(b.id, 3, 17) });
+          if (prop.glow) this.forges.push({ x: ax - prop.ax + prop.glow[0], y: ay - prop.ay + prop.glow[1], phase: hash2(b.id, 5, 17) * 10 });
+        }
+      }
       if (b.kind === BUILDING.WINDMILL) {
-        const tower = props.windmill[b.variant % props.windmill.length];
+        const race = view.raceOf(b);
+        const towers = race === 'human' ? props.windmill : props.raceWork[race].windmill;
+        const tower = towers[b.variant % towers.length];
         const col = b.hex % view.w, row = (b.hex / view.w) | 0;
         // Slot 0 sits 5 px below the hex centre (scatter.ts SLOTS).
         const ax = hexX(col, row) + HEX_W / 2, ay = hexY(row) + HEX_H / 2 + 5;
@@ -258,6 +273,7 @@ export class MapRenderer {
       this.drawMillWorks(ctx, now, vx0, vy0, vx1, vy1);
       this.drawHerds(ctx, now, vx0, vy0, vx1, vy1);
       this.drawBanners(ctx, vx0, vy0, vx1, vy1);
+      if (cam.zoom >= 0.8) this.drawSmoke(ctx, now, vx0, vy0, vx1, vy1);
       if (this.selectedBuilding >= 0) {
         const b = this.view.buildings.find((x) => x.id === this.selectedBuilding);
         if (b) {
@@ -385,13 +401,13 @@ export class MapRenderer {
     // Far out, draw movers bigger than life so they stay visible.
     const boost = RENDER_TUNABLES.moverBoost && zoom < 1 ? Math.min(3, 1 / zoom) : 1;
     const hits: number[] = [];
-    const list: { x: number; y: number; k: number; left: boolean }[] = [];
+    const list: { x: number; y: number; k: number; left: boolean; moving: boolean }[] = [];
     for (let k = 0; k < f.data.length; k += MOVER_STRIDE) {
       const from = f.data[k + 1], to = f.data[k + 2];
       // Extrapolate between sim snapshots so motion looks smooth at 60 fps.
       const p = Math.min(1, f.data[k + 3] + f.data[k + 4] * elapsed);
       const [ax, ay] = centre(from), [bx, by] = centre(to);
-      list.push({ x: ax + (bx - ax) * p, y: ay + (by - ay) * p, k, left: bx < ax });
+      list.push({ x: ax + (bx - ax) * p, y: ay + (by - ay) * p, k, left: bx < ax, moving: from !== to });
     }
     // Units sharing a hex stand in a small formation instead of on top of each other.
     const crowd = new Map<number, number>();
@@ -405,7 +421,7 @@ export class MapRenderer {
       it.x += ox; it.y += oy;
     }
     list.sort((a, b) => a.y - b.y);
-    for (const { x, y, k, left } of list) {
+    for (const { x, y, k, left, moving } of list) {
       const key = MOVER_KEYS[f.data[k + MS.TYPE]];
       const id = f.data[k + MS.ID];
       hits.push(x, y - 4 * boost, id);
@@ -432,7 +448,9 @@ export class MapRenderer {
       }
       if (key === 'soldier' || key === 'archer') {
         const race = this.view.raceOfFaction(f.data[k + MS.FACTION]);
-        const prop = this.props.units[race][key === 'archer' ? 1 : 0][left ? 1 : 0];
+        // Walking units alternate two poses (~3 steps a second); standing ones hold the first.
+        const step = moving ? (Math.floor(now / 160) + id) & 1 : 0;
+        const prop = this.props.units[race][key === 'archer' ? 1 : 0][step][left ? 1 : 0];
         this.drawProp(ctx, prop, x, y, boost);
         const hp = f.data[k + MS.HEALTH] / f.data[k + MS.MAX_HEALTH];
         if (hp < 0.999) {
@@ -455,6 +473,13 @@ export class MapRenderer {
         ctx.drawImage(prop.shadow, dx + prop.sx * boost, dy + prop.sy * boost, prop.shadow.width * boost, prop.shadow.height * boost);
         ctx.globalAlpha = 1;
         ctx.drawImage(prop.sprite, dx, dy, sw, sh);
+      } else if (key === 'ship' || key === 'riverBoat') {
+        const kinds = this.props.boats[key];
+        const wakeFrame = moving ? (Math.floor(now / 220) + id) & 1 : 0;
+        const prop = kinds[id % kinds.length][wakeFrame][left ? 1 : 0];
+        // Boats bob gently; the shadow is left out (it would fall on the water as a dark blot).
+        const bobY = Math.round(Math.sin(now / 420 + id) * 0.6);
+        ctx.drawImage(prop.sprite, Math.round(x - prop.ax * boost), Math.round(y - prop.ay * boost + bobY), prop.sprite.width * boost, prop.sprite.height * boost);
       } else {
         const sprites = key === 'logRaft' ? this.props.raft : this.atlas.movers[key];
         if (!sprites) continue;
@@ -524,6 +549,33 @@ export class MapRenderer {
   }
 
   /** A banner in the faction's colour at each settlement that still stands. */
+  /**
+   * Chimney smoke: four puffs per chimney rising and drifting downwind, growing and fading;
+   * forges flicker. Only chimneys on screen are drawn, and only when zoomed in.
+   */
+  private drawSmoke(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const t = now / 1000;
+    for (const f of this.forges) {
+      if (f.x < x0 - 4 || f.x > x1 + 4 || f.y < y0 - 4 || f.y > y1 + 4) continue;
+      const flick = 0.35 + 0.35 * Math.sin(t * 9 + f.phase) * Math.sin(t * 4.3 + f.phase * 2);
+      ctx.globalAlpha = Math.max(0.05, flick);
+      ctx.fillStyle = '#ffb040'; ctx.fillRect(f.x - 1, f.y - 1, 3, 2);
+      ctx.fillStyle = '#fff0a0'; ctx.fillRect(f.x, f.y - 1, 1, 1);
+    }
+    for (const c of this.chimneys) {
+      if (c.x < x0 - 12 || c.x > x1 + 4 || c.y < y0 || c.y > y1 + 20) continue;
+      for (let i = 0; i < 4; i++) {
+        const age = (t * 0.45 + c.phase + i / 4) % 1;
+        const px = c.x + age * 5 + Math.sin(age * 6 + c.phase * 6) * 0.8, py = c.y - age * 11;
+        const size = age < 0.35 ? 1 : 2;
+        ctx.globalAlpha = 0.75 * (1 - age);
+        ctx.fillStyle = age < 0.2 ? '#9a948c' : '#c8c4bc';
+        ctx.fillRect(Math.round(px), Math.round(py), size, size);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
   private drawBanners(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) {
     const standing = new Set(this.view.buildings.map((b) => b.settlement));
     const w = this.view.w;
