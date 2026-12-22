@@ -155,7 +155,7 @@ export class Simulation {
     const towns = this.world.settlements;
     for (const s of towns) {
       this.caravans.spawnTrader(s);
-      if (s.tier >= 1) this.spawn(MOVER_TYPES.cart, s.center).owner = s.id;
+      if (s.tier >= 1) { const c = this.spawn(MOVER_TYPES.cart, s.center); c.owner = s.id; c.faction = s.faction; }
     }
     if (towns.length === 0) {
       const land = largest(this.reachable(MOVER_TYPES.trader))[0];

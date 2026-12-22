@@ -28,6 +28,7 @@ export function buildingProp(a: PropAtlas, kind: number, variant: number, race: 
     const r = a.raceWork[race];
     switch (kind) {
       case BUILDING.BLACKSMITH: return r.blacksmith[variant % r.blacksmith.length];
+      case BUILDING.MINE: return r.mine[variant % r.mine.length];
       case BUILDING.WINDMILL: return r.windmill[variant % r.windmill.length];
       case BUILDING.SAWMILL: return r.sawmill[variant % r.sawmill.length];
       case BUILDING.ANIMAL_SAWMILL: return r.animalSawmill[variant % r.animalSawmill.length];

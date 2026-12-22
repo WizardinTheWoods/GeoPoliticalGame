@@ -613,6 +613,53 @@ export function person(variant: number, pack = false): Prop {
   return makeProp(p.canvas(), 2, h - 1);
 }
 
+/** Clothes and looks of ordinary folk, per race. */
+const FOLK = {
+  human: { skins: ['#e9c4a0', '#c8946a', '#8a5a3a', '#e6c08e'], hair: ['#3a2616', '#1c1612', '#8a5a2a', '#c8a050'], clothes: ['#3f6aa3', '#9c3f55', '#5a7a3a', '#c27a2c', '#7a3a8a', '#6a5a4a'], h: 10 },
+  elf: { skins: ['#f2dfc8', '#e8d0b0', '#d8bc98'], hair: ['#e8d27a', '#f0e6c0', '#c89a4a', '#2a2a3a'], clothes: ['#3e7a4a', '#d8d0b4', '#5a8a3a', '#8a9a5a', '#2e5a5a'], h: 11 },
+  orc: { skins: ['#6e8e3c', '#5a7a34', '#7a8a44'], hair: ['#1c1612', '#2a2018'], clothes: ['#6a4a30', '#5a4232', '#7c5e42', '#4e3a2a'], h: 10 },
+  dwarf: { skins: ['#e2b494', '#d8a080', '#c88a68'], hair: ['#b0602c', '#5a3a22', '#d8c8a8', '#2a2018', '#c88a3a'], clothes: ['#7a4a2a', '#5a6a3a', '#8a6a3a', '#4a5a6a', '#8a3a2a'], h: 8 },
+} as const;
+
+/**
+ * Ordinary folk of each race facing right, with two walking frames (`frame`), optionally with a
+ * trader's pack. Elves are tall and slim with long hair; orcs broad and green in leathers;
+ * dwarves short with big beards and hoods; humans in between.
+ */
+export function folkSprite(race: RaceLook, variant: number, pack: boolean, frame: number): Prop {
+  const F = FOLK[race];
+  const skin = rgb(F.skins[variant % F.skins.length]), hair = rgb(F.hair[(variant >> 1) % F.hair.length]);
+  const cloth = rgb(F.clothes[(variant >> 2) % F.clothes.length]), clothD = shadeOf(cloth, 0.75);
+  const H = F.h, W = 9, p = new Pix(W, H);
+  const feet = H - 1, bob = frame;
+  const boot = rgb('#2e241a'), legC = rgb(race === 'elf' ? '#4a5a3a' : '#4a3a2a');
+  const wide = race === 'orc' || race === 'dwarf';
+  const x0 = 3, bw = wide ? 4 : 3;
+  // Legs and feet (striding in frame 1).
+  const legTop = race === 'dwarf' ? feet - 2 : feet - 3;
+  for (let y = legTop; y < feet; y++) { p.set(x0 - (frame ? 1 : 0) * (y === feet - 1 ? 1 : 0), y, shadeOf(legC, 0.8)); p.set(x0 + bw - 1 + (frame ? 1 : 0) * (y === feet - 1 ? 1 : 0), y, legC); }
+  p.set(x0 - (frame ? 1 : 0), feet, boot); p.set(x0 + bw - 1 + (frame ? 1 : 0), feet, boot);
+  // Body.
+  const bodyTop = race === 'dwarf' ? 2 : race === 'elf' ? 3 : 3;
+  for (let y = bodyTop + bob; y < legTop; y++) for (let x = x0; x < x0 + bw; x++) p.set(x, y, x === x0 + bw - 1 ? clothD : cloth);
+  if (race === 'elf') p.set(x0 - 1, legTop - 1, cloth); // long robe hem
+  p.set(x0 + bw, bodyTop + 1 + bob, skin); // hand
+  // Head.
+  const hy = bob + (race === 'dwarf' ? 0 : 0);
+  p.rect(x0, hy, bw > 3 ? 3 : 2, 3, skin);
+  p.set(x0 + (bw > 3 ? 2 : 1), hy + 1, '#1a1410');
+  if (race === 'human') { p.rect(x0, hy, 2, 1, hair); p.set(x0 - 1, hy + 1, hair); }
+  if (race === 'elf') { p.rect(x0 - 1, hy, 3, 1, hair); p.rect(x0 - 1, hy + 1, 1, 4, hair); p.set(x0 + 2, hy + 1, skin); }
+  if (race === 'orc') { p.set(x0, hy, hair); p.set(x0 + 1, hy + 2, '#f0e8d0'); p.set(x0 + 2, hy + 2, '#f0e8d0'); }
+  if (race === 'dwarf') { p.rect(x0, hy + 2, 3, 2, hair); p.set(x0 + 1, hy + 4, hair); p.rect(x0, hy, 3, 1, variant & 1 ? rgb('#8a3a2a') : rgb('#4a5a6a')); p.set(x0 - 1, hy + 1, variant & 1 ? rgb('#8a3a2a') : rgb('#4a5a6a')); }
+  if (pack) {
+    p.rect(x0 - 3, bodyTop - 1 + bob, 3, 4, '#8a6a3a'); p.set(x0 - 3, bodyTop - 1 + bob, '#a8844a'); p.line(x0 - 1, bodyTop + bob, x0 + 1, bodyTop + 2 + bob, '#5a3e24');
+    if (race === 'elf') p.set(x0 - 2, bodyTop - 2 + bob, '#d8d0b4');
+  }
+  p.outline('#1a140e', 160);
+  return makeProp(p.canvas(), x0 + 1, feet);
+}
+
 /** Ox cart facing right: a seated driver, cargo sacks, one big wheel, and the ox pulling. */
 export function oxCart(variant: number): Prop {
   const w = 27, h = 13;
@@ -756,12 +803,12 @@ export function restyle(prop: Prop, race: RaceStyle, seed: number): Prop {
 }
 
 /** Race versions of the shared workplaces (houses have their own race art). */
-export interface RaceWork { sawmill: Prop[]; animalSawmill: Prop[]; butcher: Prop[]; corral: Prop[]; woodcutter: Prop[]; blacksmith: Prop[]; windmill: (Prop & { hubX: number; hubY: number })[] }
+export interface RaceWork { mine: Prop[]; sawmill: Prop[]; animalSawmill: Prop[]; butcher: Prop[]; corral: Prop[]; woodcutter: Prop[]; blacksmith: Prop[]; windmill: (Prop & { hubX: number; hubY: number })[] }
 
 function raceWork(base: Omit<RaceWork, never>, race: RaceStyle): RaceWork {
   const re = (list: Prop[], salt: number) => list.map((q, v) => restyle(q, race, salt + v));
   return {
-    sawmill: re(base.sawmill, 10), animalSawmill: re(base.animalSawmill, 20), butcher: re(base.butcher, 30),
+    mine: re(base.mine, 80), sawmill: re(base.sawmill, 10), animalSawmill: re(base.animalSawmill, 20), butcher: re(base.butcher, 30),
     corral: re(base.corral, 40), woodcutter: re(base.woodcutter, 50), blacksmith: re(base.blacksmith, 60),
     windmill: base.windmill.map((t, v) => ({ ...restyle(t, race, 70 + v), hubX: t.hubX, hubY: t.hubY + TRIM_PAD })),
   };
@@ -1091,7 +1138,7 @@ export function unitSprite(race: RaceLook, color: string, archer: boolean, frame
       p.rect(4, 0 + y0, 4, 2, rgb('#4e5a2e')); p.set(4, 2 + y0, rgb('#4e5a2e')); p.set(3, 3 + y0, rgb('#4e5a2e')); // hood
       p.rect(2, 3 + y0, 2, 5, wood); p.set(2, 2 + y0, '#f0ece0'); p.set(3, 2 + y0, '#c83a2a');    // quiver + fletching
       for (let y = 0; y <= 10; y++) p.set(11 + (y > 1 && y < 9 ? 1 : 0), y + y0, wood);         // longbow
-      p.line(11, 0 + y0, 11, 10 + y0, '#d8d0c0');
+      p.line(11, 1 + y0, 11, 9 + y0, '#9a8c70');
     } else {
       p.rect(4, 0 + y0, 5, 1, steel); p.rect(5, -1 + y0, 3, 1, steelL); p.set(3, 1 + y0, steelD); p.set(9, 1 + y0, steelD); // kettle helm
       p.line(10, -1 + y0 + 1, 10, 11, wood); p.set(10, 0 + y0, steelL); p.set(10, 1 + y0, steel); // spear
@@ -1109,7 +1156,7 @@ export function unitSprite(race: RaceLook, color: string, archer: boolean, frame
     if (archer) {
       p.rect(5, 0 + y0, 3, 1, hair);
       for (let y = -1; y <= 11; y++) { const bx = y < 1 || y > 9 ? 10 : y < 3 || y > 7 ? 11 : 12; p.set(bx, y + y0, y === -1 || y === 11 ? '#e8d8a0' : wood); } // recurve, gilded tips
-      p.line(10, y0, 10, 10 + y0, '#e8e4d8');
+      p.line(10, 1 + y0, 10, 9 + y0, '#a89c80');
       p.rect(3, 3 + y0, 1, 4, woodD); p.set(3, 2 + y0, '#f0ece0');
     } else {
       p.rect(5, 0 + y0, 3, 1, rgb('#a8b86a')); p.set(6, -1 + y0, rgb('#d8d890')); p.set(4, 0 + y0, rgb('#7a8a4a')); // leaf helm
@@ -1128,7 +1175,7 @@ export function unitSprite(race: RaceLook, color: string, archer: boolean, frame
     p.set(12, 6 + y0, skin);
     if (archer) {
       for (let y = 1; y <= 9; y++) p.set(13 - (y === 1 || y === 9 ? 1 : 0), y + y0, woodD);
-      p.line(12, 1 + y0, 12, 9 + y0, '#c8bca0');
+      p.line(12, 2 + y0, 12, 8 + y0, '#8a7e64');
     } else {
       p.line(12, 2 + y0, 12, 8 + y0, woodD);                                                         // cleaver haft
       p.rect(13, 1 + y0, 2, 4, steel); p.set(14, 1 + y0, steelD); p.set(13, 5 + y0, steelD);        // blade
@@ -1153,6 +1200,34 @@ export function unitSprite(race: RaceLook, color: string, archer: boolean, frame
   }
   p.outline('#100c08', 190);
   return makeProp(p.canvas(), 6, feet);
+}
+
+// ---- Ruins --------------------------------------------------------------------------
+
+/** What's left of a destroyed building: a heap of charred beams, stones and ash. */
+export function ruinSprite(size: 0 | 1, variant: number): Prop {
+  const W = size ? 20 : 13, H = size ? 10 : 8;
+  const p = new Pix(W, H);
+  const ash = ['#2a2420', '#3e3632', '#5a524a', '#7a7268'].map(rgb);
+  // Ash and rubble mound.
+  for (let y = 2; y < H; y++) for (let x = 0; x < W; x++) {
+    const dx = (x - W / 2) / (W / 2), dy = (y - (H - 1)) / (H - 2);
+    if (dx * dx + dy * dy > 1) continue;
+    const v = hash2(x, y, variant + 400);
+    p.set(x, y, v > 0.8 ? ash[3] : v > 0.5 ? ash[2] : v > 0.2 ? ash[1] : ash[0]);
+  }
+  // Charred beams sticking up at angles, a standing post, and a few glowing embers.
+  p.line(2, H - 2, 6, 1, '#1c1612'); p.line(3, H - 2, 7, 1, '#3a2a1e');
+  p.line(W - 3, H - 1, W - 7, 2, '#1c1612');
+  p.line(Math.floor(W / 2), H - 1, Math.floor(W / 2), size ? 0 : 1, '#2a1e16');
+  for (let k = 0; k < 4 + size * 3; k++) {
+    const x = Math.floor(hash2(k, variant, 401) * (W - 4)) + 2, y = Math.floor(hash2(k, variant, 402) * (H - 4)) + 3;
+    if (p.opaque(x, y)) p.set(x, y, k % 2 ? '#e8742a' : '#c84a1a');
+  }
+  // A few fallen stones.
+  for (let k = 0; k < 3; k++) { const x = Math.floor(hash2(k, variant, 403) * W); p.set(x, H - 1, '#8a8478'); }
+  p.outline('#100c0a', 170);
+  return makeProp(p.canvas(), Math.floor(W / 2), H - 1);
 }
 
 // ---- Boats -------------------------------------------------------------------------
@@ -1239,11 +1314,19 @@ export function bargeSprite(variant: number, frame: number): Prop {
 }
 
 /** A faction banner on a pole (drawn live at settlement centres). */
-export function bannerSprite(color: string): Prop {
-  const p = new Pix(8, 14);
+export function bannerSprite(color: string, frame = 0): Prop {
+  const p = new Pix(9, 14);
   p.line(1, 0, 1, 13, '#3a2a1a');
-  p.rect(2, 1, 5, 4, color); p.set(2, 5, color); p.set(6, 5, color); p.set(4, 5, color);
-  p.set(3, 2, '#f0e6c8'); p.set(4, 3, '#f0e6c8');
+  p.set(1, 0, '#c8a040');
+  const c = rgb(color), d = shadeOf(c, 0.72);
+  // The cloth ripples: columns shift down by a pixel in a wave that moves along each frame.
+  for (let x = 2; x <= 6 + frame; x++) {
+    const off = Math.round(Math.sin((x - 2) * 1.3 - frame * 1.6) * 0.7 + (x - 2) * 0.12);
+    const len = x === 6 + frame ? 3 : 4;
+    for (let y = 1; y < 1 + len; y++) p.set(x, y + off, (x + frame) % 3 === 0 ? d : c);
+    if (x % 2 === 0 && x < 6 + frame) p.set(x, 1 + len + off, c); // swallowtail points
+  }
+  p.set(3, 2 + Math.round(Math.sin(1.3 - frame * 1.6) * 0.7), '#f0e6c8'); p.set(4, 3, '#f0e6c8');
   p.outline('#120e0a', 180);
   return makeProp(p.canvas(), 1, 13);
 }
@@ -1287,9 +1370,14 @@ export interface PropAtlas {
   /** units[race][archer?1:0][walk frame][facing left?1:0] */
   units: Record<RaceLook, [Prop, Prop][][]>;
   raceWork: Record<RaceStyle, RaceWork>;
+  /** ruins[size 0 small, 1 large][variant] */
+  ruins: Prop[][];
+  /** folk[race].people / .traders [variant][walk frame][facing left?1:0] */
+  folk: Record<RaceLook, { people: [Prop, Prop][][]; traders: [Prop, Prop][][] }>;
   /** boats.ship / boats.riverBoat [variant][wake frame][facing left?1:0] */
   boats: Record<'ship' | 'riverBoat', [Prop, Prop][][]>;
-  banners: Record<RaceLook, Prop>;
+  /** banners[race][flutter frame] */
+  banners: Record<RaceLook, Prop[]>;
 }
 
 const range = (n: number) => Array.from({ length: n }, (_, k) => k);
@@ -1308,12 +1396,16 @@ export function mirrored(p: Prop): Prop {
 
 export function buildPropAtlas(): PropAtlas {
   const a = buildBaseAtlas();
-  const base = { sawmill: a.sawmill, animalSawmill: a.animalSawmill, butcher: a.butcher, corral: a.corral, woodcutter: a.woodcutter, blacksmith: a.blacksmith, windmill: a.windmill };
+  const base = { mine: a.mine, sawmill: a.sawmill, animalSawmill: a.animalSawmill, butcher: a.butcher, corral: a.corral, woodcutter: a.woodcutter, blacksmith: a.blacksmith, windmill: a.windmill };
   return { ...a, raceWork: { elf: raceWork(base, 'elf'), orc: raceWork(base, 'orc'), dwarf: raceWork(base, 'dwarf') } };
 }
 
 function buildBaseAtlas(): Omit<PropAtlas, 'raceWork'> {
+  const ruins = [0, 1].map((sz) => range(3).map((v) => ruinSprite(sz as 0 | 1, v)));
+  const folkSet = (r: RaceLook, pack: boolean, n: number, salt: number) => range(n).map((v) => [0, 1].map((fr) => { const f = folkSprite(r, v * 5 + salt, pack, fr); return [f, mirrored(f)] as [Prop, Prop]; }));
   return {
+    ruins,
+    folk: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, { people: folkSet(r, false, 8, 0), traders: folkSet(r, true, 4, 3) }])) as PropAtlas['folk'],
     boats: {
       ship: range(4).map((v) => [0, 1].map((fr) => { const b = cogSprite(v, fr); return [b, mirrored(b)] as [Prop, Prop]; })),
       riverBoat: range(2).map((v) => [0, 1].map((fr) => { const b = bargeSprite(v, fr); return [b, mirrored(b)] as [Prop, Prop]; })),
@@ -1360,6 +1452,6 @@ function buildBaseAtlas(): Omit<PropAtlas, 'raceWork'> {
     units: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, [false, true].map((archer) => [0, 1].map((fr) => {
       const u = unitSprite(r, RACE_COLORS[r], archer, fr); return [u, mirrored(u)] as [Prop, Prop];
     }))])) as PropAtlas['units'],
-    banners: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, bannerSprite(RACE_COLORS[r])])) as PropAtlas['banners'],
+    banners: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, [0, 1].map((fr) => bannerSprite(RACE_COLORS[r], fr))])) as PropAtlas['banners'],
   };
 }

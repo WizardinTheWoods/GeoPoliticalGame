@@ -100,10 +100,10 @@ flowchart LR
 | `sim/resources.ts` | Resource keys, CU, starting stockpile | — | — |
 | **render** | | | `sim/*` read-only tables and types |
 | `render/worldView.ts` | Main-thread copy of hex fields, updated by `hexes` messages | mirror | `sim/hex`, `sim/protocol` |
-| `render/renderer.ts` | Chunk cache (256×256 world px, LRU), bake orchestration, overview image, live layer (movers, windmill sails, grid, hover) | chunk bitmaps | `render/*`, `sim` tables |
+| `render/renderer.ts` | Chunk cache (256×256 world px, LRU), bake orchestration, overview image, live layer (movers with walk frames, sails, banners, chimney smoke, forge glow, fires on damaged buildings, burning ruins, arrows and blade flashes; all render-only, culled to the screen) | chunk bitmaps; ruins of destroyed buildings (40 s, render-only) | `render/*`, `sim` tables |
 | `render/ground.ts` | Per-pixel ground baker: warped hex lookup, materials, beaches/foam, fields, cobbles, roads, hill shading; `GroundContext` (ocean distance, road segments, 2-ring neighbourhoods) | ground context | `hexgeom`, `sim` tables |
 | `render/scatter.ts` | Deterministic props per hex (trees, bushes, boulders, ore, buildings) and back-to-front drawing with shadows | — | `ground`, `sprites/props` |
-| `render/sprites/props.ts` | Procedural 3/4-view props built once: trees, rocks, houses (3 sizes × 16 variants), windmill + sail frames, people, ox carts, silhouette shadows | prop atlas | `pixel` |
+| `render/sprites/props.ts` | Procedural 3/4-view props built once: trees, rocks, houses, race homes (tree houses, hide tents, hillside halls), workplaces and their per-race restyles (`restyle`: material palette swap + roofline trim), castle, units and folk per race with walk frames, cog and barge, ruins, banners, silhouette shadows; props may carry `smoke`/`glow` points for the live layer | prop atlas | `pixel` |
 | `render/hexgeom.ts` | Tile pixel geometry (28×32, rows 24 px), exact hex mask, pixel→hex | — | — |
 | `render/camera.ts` | Pan, zoom, zoom level 1–100 ↔ zoom factor | x, y, zoom | — |
 | `render/sprites/defs.ts` | Pixel-art sprites as text + palettes (peoples, movers, trees, icons) | — | — |

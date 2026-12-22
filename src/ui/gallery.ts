@@ -70,8 +70,9 @@ export function buildGallery(root: HTMLElement, atlas: Atlas, props: PropAtlas) 
     propCell(bld, props.units[r][0][1][0], `${r[0].toUpperCase()}${r.slice(1)} soldier (step)`, 6);
     propCell(bld, props.units[r][1][0][0], `${r[0].toUpperCase()}${r.slice(1)} archer`, 6);
     propCell(bld, props.units[r][1][1][0], `${r[0].toUpperCase()}${r.slice(1)} archer (step)`, 6);
-    propCell(bld, props.banners[r], `${r[0].toUpperCase()}${r.slice(1)} banner`, 5);
+    propCell(bld, props.banners[r][0], `${r[0].toUpperCase()}${r.slice(1)} banner`, 5);
   }
+  props.ruins.forEach((list, sz) => propCell(bld, list[0], `Ruin (burns, then smoulders) · ${sz ? 'large' : 'small'}`, 5));
   const work = section('Race workplaces (the human buildings restyled: elves, orcs, dwarves)');
   for (const r of ['elf', 'orc', 'dwarf'] as const) {
     const W = props.raceWork[r], name = r[0].toUpperCase() + r.slice(1);
@@ -88,7 +89,10 @@ export function buildGallery(root: HTMLElement, atlas: Atlas, props: PropAtlas) 
   props.traders.forEach((t, k) => propCell(vehicles, t, `Trader · v${k}`, 6));
   props.boats.ship.forEach((v, k) => propCell(vehicles, v[0][0], `Cog · v${k} (300 CU)`, 4));
   props.boats.riverBoat.forEach((v, k) => propCell(vehicles, v[0][0], `River barge · v${k} (120 CU)`, 5));
-  props.people.slice(0, 4).forEach((t, k) => propCell(vehicles, t, `Person · v${k}`, 6));
+  for (const r of ['human', 'elf', 'orc', 'dwarf'] as const) {
+    props.folk[r].people.slice(0, 3).forEach((t, k) => propCell(vehicles, t[k & 1][0], `${r} villager · v${k}${k & 1 ? ' (step)' : ''}`, 6));
+    propCell(vehicles, props.folk[r].traders[0][0][0], `${r} trader`, 6);
+  }
   const nature = section('Trees, bushes and rocks');
   const groups: [string, Prop[]][] = [['Broadleaf', props.broadleaf], ['Autumn', props.autumn], ['Birch', props.birch], ['Tropical', props.tropical],
     ['Conifer', props.conifer], ['Snowy conifer', props.snowConifer], ['Acacia', props.acacia], ['Dead', props.dead], ['Bush', props.bush],

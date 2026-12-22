@@ -161,6 +161,7 @@ export class Herds {
     const path = sim.landPath(type, h.hex, dest);
     if (!path || path.length < 2) return false;
     const m = sim.spawnMover(type, h.hex);
+    m.faction = h.faction;
     m.load('livestock', h.size);
     m.setPath(sim.world, path);
     m.task = { kind: 'drive', herd: h.id, corral: c.id, purpose, dest };

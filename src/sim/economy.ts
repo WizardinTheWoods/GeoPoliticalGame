@@ -325,6 +325,7 @@ export class Economy {
     const path = sim.landPath(person, b.hex, target);
     if (!path) return;
     const m = sim.spawnMover(person, b.hex);
+    m.faction = sim.factionOf(b);
     m.setPath(w, path);
     m.task = { kind: 'chop', home: b.id, forestHex: target, phase: 'go', until: 0 };
   }
@@ -378,6 +379,7 @@ export class Economy {
       const path = sim.landPath(MOVER_TYPES.person, target.hex, home.hex);
       if (!path) { home.inside++; continue; }
       const m = sim.spawnMover(MOVER_TYPES.person, target.hex);
+      m.faction = sim.factionOf(home);
       m.setPath(w, path);
       m.task = { kind: 'errand', home: home.id, target: target.id, phase: 'return' };
     }
@@ -396,6 +398,7 @@ export class Economy {
       if (!path) continue;
       home.inside--;
       const m = sim.spawnMover(MOVER_TYPES.person, home.hex);
+      m.faction = s.faction;
       m.setPath(w, path);
       m.task = { kind: 'errand', home: home.id, target: target.id, phase: 'go' };
     }
