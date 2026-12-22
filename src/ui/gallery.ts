@@ -83,7 +83,7 @@ export function buildGallery(root: HTMLElement, atlas: Atlas, props: PropAtlas) 
   const sails = section('Windmill sail frames (animated live)');
   props.sails.forEach((f, k) => { const c = document.createElement('canvas'); c.width = f.width * 4; c.height = f.height * 4; const x = c.getContext('2d')!; x.imageSmoothingEnabled = false; x.drawImage(f, 0, 0, c.width, c.height); cell(sails, c, `frame ${k}`); });
   const vehicles = section('Map-scale movers');
-  props.carts.forEach(([right], k) => propCell(vehicles, right, `Ox cart + driver · v${k} (80 CU)`, 5));
+for (const r of ['human', 'elf', 'orc', 'dwarf'] as const) propCell(vehicles, props.raceCarts[r][0][0], `${r} ox cart (80 CU)`, 5);
   props.cows.forEach(([c], k) => propCell(vehicles, c, `Cow · v${k}`, 7));
   { const r = props.raft[0]; const c = document.createElement('canvas'); c.width = r.width * 6; c.height = r.height * 6; const x = c.getContext('2d')!; x.imageSmoothingEnabled = false; x.drawImage(r, 0, 0, c.width, c.height); cell(vehicles, c, 'Log raft (40 CU)'); }
   props.traders.forEach((t, k) => propCell(vehicles, t, `Trader · v${k}`, 6));

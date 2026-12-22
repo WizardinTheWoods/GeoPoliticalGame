@@ -35,7 +35,8 @@ import { BUILDING_TYPES } from '../sim/buildings';
 //    lazily (BUILD_BUDGET per frame) and evicted LRU. Far out, a one-colour-per-hex overview.
 //  * LIVE (every frame): movers (with walk frames), windmill sails, wheels and gins, banners,
 //    chimney smoke and forge glow, fires on damaged buildings, burning ruins of destroyed ones,
-//    battle effects (arrows, blade flashes), the hex grid when shown, the hover outline.
+//    battle effects (arrows, blade flashes), water glints, bird flocks, the hex grid when
+//    shown, the hover outline.
 //    These effects are render-only and culled to the screen; the sim never sees them.
 //
 // Everything is drawn through ONE world→screen transform so chunk edges meet without seams.
@@ -308,6 +309,7 @@ export class MapRenderer {
       this.drawHerds(ctx, now, vx0, vy0, vx1, vy1);
       this.drawBanners(ctx, vx0, vy0, vx1, vy1);
       if (cam.zoom >= 0.8) this.drawSmoke(ctx, now, vx0, vy0, vx1, vy1);
+      if (cam.zoom >= 0.6) this.drawGlints(ctx, now, vx0, vy0, vx1, vy1);
       this.drawRuins(ctx, now, vx0, vy0, vx1, vy1);
       this.drawFires(ctx, now, vx0, vy0, vx1, vy1);
       if (this.selectedBuilding >= 0) {
@@ -320,6 +322,7 @@ export class MapRenderer {
       }
     }
     if (movers) this.drawMovers(ctx, movers, now, cam.zoom);
+    if (!stats.overview && cam.zoom >= 0.6) this.drawBirds(ctx, now, vx0, vy0, vx1, vy1);
     if (this.hover >= 0 && !stats.overview) {
       const col = this.hover % this.view.w, row = (this.hover / this.view.w) | 0;
       ctx.drawImage(this.atlas.hover, hexX(col, row), hexY(row));
@@ -511,7 +514,7 @@ export class MapRenderer {
       if (key === 'cart' || key === 'person') {
         const folk = this.props.folk[this.view.raceOfFaction(f.data[k + MS.FACTION])].people;
         const prop = key === 'person' ? folk[id % folk.length][moving ? (Math.floor(now / 200) + id) & 1 : 0][left ? 1 : 0]
-          : this.props.carts[id % this.props.carts.length][left ? 1 : 0];
+          : this.props.raceCarts[this.view.raceOfFaction(f.data[k + MS.FACTION])][id % 4][left ? 1 : 0];
         const sw = prop.sprite.width * boost, sh = prop.sprite.height * boost;
         const dx = Math.round(x - prop.ax * boost), dy = Math.round(y - prop.ay * boost);
         ctx.globalAlpha = RENDER_TUNABLES.shadowAlpha;
@@ -622,6 +625,62 @@ export class MapRenderer {
       }
     }
     ctx.globalAlpha = 1;
+  }
+
+  /**
+   * Sun glints on open water: each visible water hex flashes a short highlight now and then
+   * (deterministic from the hex and the half-second, so nothing is stored).
+   */
+  private drawGlints(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const { r0, r1, c0, c1 } = hexRangeFor(x0, y0, x1 - x0, y1 - y0, this.view, 0);
+    const slot = Math.floor(now / 450), w = this.view.w, ter = this.view.terrain;
+    ctx.fillStyle = '#f2fbff';
+    for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) {
+      const i = row * w + col, t = ter[i];
+      if (t !== T.OCEAN && t !== T.LAKE && t !== T.RIVER) continue;
+      const h = hash2(i, slot, 61);
+      if (h > (t === T.RIVER ? 0.07 : 0.045)) continue;
+      const gx = hexX(col, row) + 6 + Math.floor(hash2(i, slot, 62) * (HEX_W - 12)), gy = hexY(row) + 6 + Math.floor(hash2(i, slot, 63) * (HEX_H - 12));
+      const phase = (now % 450) / 450;
+      ctx.globalAlpha = Math.sin(phase * Math.PI) * 0.85;
+      ctx.fillRect(gx, gy, h < 0.015 ? 3 : 2, 1);
+      if (h < 0.01) ctx.fillRect(gx + 1, gy - 1, 1, 1);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * A few flocks of birds wander over the map: a loose V of 3–6 birds, wings flapping in two
+   * poses, with faint shadows on the ground below. Paths are functions of time (nothing stored).
+   */
+  private drawBirds(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const worldW = this.view.w * HEX_W, worldH = this.view.h * ROW_H;
+    const t = now / 1000;
+    const FLOCKS = 7;
+    for (let f = 0; f < FLOCKS; f++) {
+      // Each flock crosses the world on a slow heading, wrapping round, with a gentle wander.
+      const ang = hash2(f, 1, 71) * Math.PI * 2, speed = 9 + hash2(f, 2, 71) * 7;
+      const fx = ((hash2(f, 3, 71) * worldW + Math.cos(ang) * speed * t + Math.sin(t * 0.13 + f) * 30) % worldW + worldW) % worldW;
+      const fy = ((hash2(f, 4, 71) * worldH + Math.sin(ang) * speed * t + Math.cos(t * 0.11 + f) * 24) % worldH + worldH) % worldH;
+      if (fx < x0 - 60 || fx > x1 + 60 || fy < y0 - 60 || fy > y1 + 60) continue;
+      const n = 3 + Math.floor(hash2(f, 5, 71) * 4);
+      const back = -Math.cos(ang), side = -Math.sin(ang);
+      for (let b = 0; b < n; b++) {
+        const rank = Math.ceil(b / 2), wing = b % 2 ? 1 : -1;
+        const bx = fx + back * rank * 6 + (-side) * wing * rank * 4 + Math.sin(t * 2 + b) * 0.8;
+        const by = fy + side * rank * 6 + back * wing * rank * 2 + Math.cos(t * 1.7 + b) * 0.8;
+        // Shadow on the ground, offset down-right (the birds fly ~20 px up).
+        ctx.globalAlpha = 0.18; ctx.fillStyle = '#000';
+        ctx.fillRect(Math.round(bx + 12), Math.round(by + 20), 3, 1);
+        ctx.globalAlpha = 1;
+        const up = (Math.floor(t * 6 + b * 1.7) & 1) === 0;
+        ctx.fillStyle = '#2a2622';
+        const X = Math.round(bx), Y = Math.round(by);
+        ctx.fillRect(X, Y, 1, 1);
+        if (up) { ctx.fillRect(X - 1, Y - 1, 1, 1); ctx.fillRect(X + 1, Y - 1, 1, 1); ctx.fillRect(X - 2, Y - 1, 1, 1); ctx.fillRect(X + 2, Y - 1, 1, 1); }
+        else { ctx.fillRect(X - 1, Y, 1, 1); ctx.fillRect(X + 1, Y, 1, 1); ctx.fillRect(X - 2, Y + 1, 1, 1); ctx.fillRect(X + 2, Y + 1, 1, 1); }
+      }
+    }
   }
 
   /** Ruins: the rubble sprite, burning hard at first, then smouldering, fading out at the end. */

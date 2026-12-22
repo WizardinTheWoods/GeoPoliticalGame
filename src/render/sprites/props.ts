@@ -661,19 +661,26 @@ export function folkSprite(race: RaceLook, variant: number, pack: boolean, frame
 }
 
 /** Ox cart facing right: a seated driver, cargo sacks, one big wheel, and the ox pulling. */
-export function oxCart(variant: number): Prop {
+export function oxCart(variant: number, race: RaceLook = 'human'): Prop {
   const w = 27, h = 13;
   const p = new Pix(w, h);
-  const wood = rgb('#7a5a36'), woodDark = rgb('#5a3e24');
+  const CART_WOOD = { human: ['#7a5a36', '#5a3e24'], elf: ['#a8946a', '#7e6c4c'], orc: ['#4c3624', '#2e2016'], dwarf: ['#6a5a48', '#3c3d44'] }[race];
+  const wood = rgb(CART_WOOD[0]), woodDark = rgb(CART_WOOD[1]);
   // Cart bed and side board.
   p.rect(1, 6, 11, 2, wood);
   for (let x = 1; x <= 11; x++) p.set(x, 5, woodDark);
   // Cargo: sacks and a crate.
   p.rect(2, 3, 3, 2, '#cdb98c'); p.rect(5, 2, 3, 3, '#bfa978'); p.set(5, 2, '#d8c79c');
   p.rect(8, 3, 3, 2, '#8a6a3a'); p.set(8, 3, '#a07c48');
-  // Driver on the front bench.
-  const skin = SKINS[variant % SKINS.length], tunic = TUNICS[(variant >> 2) % TUNICS.length];
-  p.rect(11, 0, 2, 1, '#3a2616'); p.rect(11, 1, 2, 1, skin); p.rect(10, 2, 3, 3, tunic);
+  // Driver on the front bench, of the cart owner's race.
+  const F = FOLK[race];
+  const skin = race === 'human' ? SKINS[variant % SKINS.length] : rgb(F.skins[variant % F.skins.length]);
+  const tunic = race === 'human' ? TUNICS[(variant >> 2) % TUNICS.length] : rgb(F.clothes[(variant >> 1) % F.clothes.length]);
+  const hairC = rgb(F.hair[variant % F.hair.length]);
+  p.rect(11, 0, 2, 1, race === 'human' ? rgb('#3a2616') : hairC); p.rect(11, 1, 2, 1, skin); p.rect(10, 2, 3, 3, tunic);
+  if (race === 'elf') { p.set(10, 1, hairC); p.set(10, 2, hairC); p.set(13, 1, skin); }
+  if (race === 'orc') { p.set(12, 2, '#f0e8d0'); }
+  if (race === 'dwarf') { p.rect(11, 2, 2, 2, hairC); p.set(11, 0, '#8a3a2a'); p.set(12, 0, '#8a3a2a'); }
   // Wheel with spokes.
   for (let a = 0; a < 16; a++) p.set(6 + Math.cos((a / 16) * Math.PI * 2) * 2.6, 9 + Math.sin((a / 16) * Math.PI * 2) * 2.6, '#3e2a1a');
   p.line(4, 9, 8, 9, '#6a4c30'); p.line(6, 7, 6, 11, '#6a4c30'); p.set(6, 9, '#2a1e14');
@@ -1372,6 +1379,8 @@ export interface PropAtlas {
   raceWork: Record<RaceStyle, RaceWork>;
   /** ruins[size 0 small, 1 large][variant] */
   ruins: Prop[][];
+  /** carts by race: raceCarts[race][variant][facing left?1:0] */
+  raceCarts: Record<RaceLook, [Prop, Prop][]>;
   /** folk[race].people / .traders [variant][walk frame][facing left?1:0] */
   folk: Record<RaceLook, { people: [Prop, Prop][][]; traders: [Prop, Prop][][] }>;
   /** boats.ship / boats.riverBoat [variant][wake frame][facing left?1:0] */
@@ -1405,6 +1414,9 @@ function buildBaseAtlas(): Omit<PropAtlas, 'raceWork'> {
   const folkSet = (r: RaceLook, pack: boolean, n: number, salt: number) => range(n).map((v) => [0, 1].map((fr) => { const f = folkSprite(r, v * 5 + salt, pack, fr); return [f, mirrored(f)] as [Prop, Prop]; }));
   return {
     ruins,
+    raceCarts: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, range(4).map((v) => {
+      const c = oxCart(v, r); return [c, mirrored(c)] as [Prop, Prop];
+    })])) as PropAtlas['raceCarts'],
     folk: Object.fromEntries((Object.keys(RACE_LOOK) as RaceLook[]).map((r) => [r, { people: folkSet(r, false, 8, 0), traders: folkSet(r, true, 4, 3) }])) as PropAtlas['folk'],
     boats: {
       ship: range(4).map((v) => [0, 1].map((fr) => { const b = cogSprite(v, fr); return [b, mirrored(b)] as [Prop, Prop]; })),
