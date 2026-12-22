@@ -1,9 +1,10 @@
 import { generateWorld } from './mapgen';
-import { MOVER_KEYS, MOVER_TYPES, Mover, type MoverType } from './movers';
+import { LandType, MOVER_KEYS, MOVER_TYPES, Mover, type MoverType } from './movers';
 import { PathFinder } from './path';
 import type { Command, CommandResult } from './protocol';
 import { RESOURCES, START_STOCK, type Stockpile } from './resources';
-import { mulberry32, type Rng } from './rng';
+import { stream, type Rng } from './rng';
+import { LAND_USE } from './settlements';
 import { opposite } from './hex';
 import { B, T, isFresh } from './terrain';
 import { labelComponents, type Components, type World } from './world';
@@ -36,7 +37,7 @@ export class Simulation {
   constructor(readonly seed: number, w: number, h: number, readonly tickMs = DEFAULT_TICK_MS) {
     this.dt = tickMs / 1000;
     this.world = generateWorld(seed, w, h);
-    this.rng = mulberry32(seed ^ 0x9e3779b9);
+    this.rng = stream(seed, 'sim');
     this.paths = new PathFinder(this.world);
     this.spawnDemoMovers();
   }
@@ -65,27 +66,43 @@ export class Simulation {
     for (const body of largest(this.reachable(MOVER_TYPES.riverBoat)).filter((b) => b.length >= 8).slice(0, 6)) {
       this.spawn(MOVER_TYPES.riverBoat, pick(body));
     }
-    const land = largest(this.reachable(MOVER_TYPES.trader))[0];
-    if (land) {
-      for (let k = 0; k < 10; k++) {
-        const t = this.spawn(MOVER_TYPES.trader, pick(land));
-        for (const r of RESOURCES) t.load(r, Math.floor(this.rng() * 15));
+    // Land traffic starts in settlements: an ox cart per village or town, a trader per settlement.
+    const towns = this.world.settlements;
+    for (const s of towns) {
+      const t = this.spawn(MOVER_TYPES.trader, s.center);
+      for (const r of RESOURCES) t.load(r, Math.floor(this.rng() * 15));
+      if (s.tier >= 1) {
+        const c = this.spawn(MOVER_TYPES.cart, s.center);
+        c.load('food', 20 + Math.floor(this.rng() * 40));
+        c.load('wood', Math.floor(this.rng() * 20));
       }
+    }
+    if (towns.length === 0) {
+      const land = largest(this.reachable(MOVER_TYPES.trader))[0];
+      if (land) for (let k = 0; k < 10; k++) this.spawn(MOVER_TYPES.trader, pick(land));
     }
   }
 
-  /** Routing system: give idle movers a random reachable destination (until real orders exist). */
+  /**
+   * Routing system (placeholder until real orders and trade exist): land movers head for another
+   * reachable settlement; boats pick a random reachable water hex.
+   */
   private routeIdle() {
     for (const m of this.movers) {
       if (m.moving) continue;
       const comps = this.reachable(m.type);
-      const area = comps.cells[comps.label[m.at]];
+      const here = comps.label[m.at];
+      const area = comps.cells[here];
       if (!area || area.length < 2) continue;
+      const towns = m.type instanceof LandType
+        ? this.world.settlements.filter((s) => s.center !== m.at && comps.label[s.center] === here).map((s) => s.center)
+        : [];
       for (let tries = 0; tries < 3; tries++) {
-        const dest = area[Math.floor(this.rng() * area.length)];
+        const pool = towns.length ? towns : area;
+        const dest = pool[Math.floor(this.rng() * pool.length)];
         if (dest === m.at) continue;
         const path = this.paths.find(m.at, dest, (i) => m.type.canEnter(this.world, i), (i) => m.type.enterCost(this.world, i),
-          (i, d, j) => m.type.canStep(this.world, i, d, j));
+          (i, d, j) => m.type.canStep(this.world, i, d, j), m.type.minCost);
         if (path && path.length > 1) { m.setPath(this.world, path); break; }
       }
     }
@@ -110,6 +127,10 @@ export class Simulation {
     const t = w.terrain[i];
     if (t !== T.FLAT && t !== T.HILLS) return { ok: false, reason: 'Canals can only be dug on flat land or hills.' };
     if (w.biome[i] === B.GLACIER) return { ok: false, reason: 'Canals cannot be dug through glacier ice.' };
+    const use = w.landUse[i];
+    if (use === LAND_USE.HOUSING || use === LAND_USE.PLAZA || use === LAND_USE.WINDMILL) {
+      return { ok: false, reason: 'Canals cannot be dug through buildings.' };
+    }
     if (!w.hasFreshNeighbor(i)) return { ok: false, reason: 'A canal must connect to fresh water (river, lake or canal).' };
     for (const [k, v] of Object.entries(CANAL_COST) as [keyof Stockpile, number][]) {
       if (this.stock[k] < v) return { ok: false, reason: `Not enough ${k} (needs ${v}).` };
@@ -131,6 +152,7 @@ export class Simulation {
     w.terrain[i] = T.CANAL;
     w.forest[i] = 0;
     w.deposit[i] = 0;
+    w.landUse[i] = LAND_USE.NONE; // a canal replaces any field it crosses
     const dirty = [i];
     for (let d = 0; d < 6; d++) {
       const j = w.nbr[i * 6 + d];

@@ -220,6 +220,8 @@ export interface Atlas {
   /** Hex-shaped translucent tints for the fertility overlay, buckets 0..10. */
   fertility: Canvas[];
   hover: Canvas;
+  /** Faint hex outline for the optional grid overlay. */
+  grid: Canvas;
   movers: Record<string, [Canvas, Canvas]>; // [facing right, facing left]
 }
 
@@ -250,6 +252,15 @@ export function buildAtlas(): Atlas {
     })),
     hover: painted((p) => {
       for (let y = 0; y < HEX_H; y++) for (let x = 0; x < HEX_W; x++) if (HEX_MASK[y * HEX_W + x] && isEdge(x, y)) p.put(x, y, '#ffffff', 230);
+    }),
+    grid: painted((p) => {
+      // Only the top/left edges of each hex, so neighbouring outlines don't double up.
+      for (let y = 0; y < HEX_H; y++) for (let x = 0; x < HEX_W; x++) {
+        if (!HEX_MASK[y * HEX_W + x]) continue;
+        const outsideUp = y === 0 || !HEX_MASK[(y - 1) * HEX_W + x];
+        const outsideLeft = x === 0 || !HEX_MASK[y * HEX_W + x - 1];
+        if (outsideUp || outsideLeft) p.put(x, y, '#101418', 255);
+      }
     }),
     movers: { ship: both(makeSprite(SHIP)), riverBoat: both(makeSprite(BARGE)), trader: both(makeSprite(TRADER)) },
   };

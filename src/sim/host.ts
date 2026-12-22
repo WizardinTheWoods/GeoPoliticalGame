@@ -40,11 +40,16 @@ export class SimHost {
       terrain: world.terrain.slice(), ground: world.ground.slice(), biome: world.biome.slice(),
       temperature: Int8Array.from(world.temperature, (t) => Math.round(t)),
       fertility: world.fertility.slice(), forest: world.forest.slice(), deposit: world.deposit.slice(),
-      canalLinks: world.canalLinks.slice(),
+      canalLinks: world.canalLinks.slice(), altitude: world.altitude.slice(),
+      road: world.road.slice(), landUse: world.landUse.slice(),
     };
-    this.post({ type: 'world', seed, w: world.w, h: world.h, genMs, ...out },
+    // Settlement lists are plain data; structuredClone keeps the fallback (same-thread) path
+    // from sharing mutable objects with the renderer.
+    const lists = structuredClone({ settlements: world.settlements, buildings: world.buildings, roads: world.roads });
+    this.post({ type: 'world', seed, w: world.w, h: world.h, genMs, ...out, ...lists },
       [out.terrain.buffer, out.ground.buffer, out.biome.buffer, out.temperature.buffer,
-        out.fertility.buffer, out.forest.buffer, out.deposit.buffer, out.canalLinks.buffer]);
+        out.fertility.buffer, out.forest.buffer, out.deposit.buffer, out.canalLinks.buffer,
+        out.altitude.buffer, out.road.buffer, out.landUse.buffer]);
     this.acc = 0;
     this.last = performance.now();
     this.timer = setInterval(() => this.pump(), PUMP_MS);
@@ -81,7 +86,7 @@ export class SimHost {
     this.post({
       type: 'hexes', idx,
       terrain: pickU8(w.terrain), ground: pickU8(w.ground), forest: pickU8(w.forest), deposit: pickU8(w.deposit),
-      canalLinks: pickU8(w.canalLinks),
+      canalLinks: pickU8(w.canalLinks), landUse: pickU8(w.landUse),
       fertility: Float32Array.from(idx, (i) => w.fertility[i]),
     });
   }

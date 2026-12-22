@@ -19,7 +19,11 @@ export abstract class MoverType {
     readonly cargoCapacity: number,
     /** Hexes per second on cost-1 terrain at full health. */
     readonly speed: number,
+    /** People needed to operate it (drivers, sailors). Assigned from the population later. */
+    readonly crew: number = 1,
   ) {}
+  /** Cheapest possible enterCost; lets A* keep an admissible heuristic. */
+  readonly minCost: number = 1;
   abstract canEnter(world: World, i: number): boolean;
   /** Cost of entering hex i, >= 1. Time to cross a hex = cost / speed. */
   enterCost(_world: World, _i: number): number { return 1; }
@@ -28,8 +32,9 @@ export abstract class MoverType {
 }
 
 export class BoatType extends MoverType {
-  constructor(key: string, name: string, maxHealth: number, cargoCapacity: number, speed: number, readonly waters: readonly WaterKind[]) {
-    super(key, name, maxHealth, cargoCapacity, speed);
+  constructor(key: string, name: string, maxHealth: number, cargoCapacity: number, speed: number,
+    readonly waters: readonly WaterKind[], crew: number) {
+    super(key, name, maxHealth, cargoCapacity, speed, crew);
   }
   canEnter(world: World, i: number): boolean {
     return this.waters.includes(world.waterKind(i));
@@ -39,9 +44,14 @@ export class BoatType extends MoverType {
   }
 }
 
-/** Walks over land. Can ford rivers and canals (slowly). Mountains and glaciers are impassable. */
+/**
+ * Walks over land. Can ford rivers and canals (slowly). Mountains and glaciers are impassable.
+ * Roads halve the cost of a hex (a road across a river is a bridge: no ford penalty).
+ */
 export class LandType extends MoverType {
   static readonly FORD_COST = 3;
+  static readonly ROAD_MULT = 0.5;
+  override readonly minCost = LandType.ROAD_MULT;
   canEnter(world: World, i: number): boolean {
     const t = world.terrain[i];
     if (t === T.RIVER || t === T.CANAL) return true;
@@ -49,16 +59,22 @@ export class LandType extends MoverType {
   }
   enterCost(world: World, i: number): number {
     const t = world.terrain[i];
-    if (world.waterKind(i) !== WATER.NONE) return LandType.FORD_COST;
-    return Math.max(1, BIOMES[world.biome[i]].moveCost * TERRAIN[t].moveMult);
+    const road = world.road[i] === 1;
+    if (world.waterKind(i) !== WATER.NONE) return road ? LandType.ROAD_MULT : LandType.FORD_COST;
+    const base = Math.max(1, BIOMES[world.biome[i]].moveCost * TERRAIN[t].moveMult);
+    return road ? Math.max(LandType.ROAD_MULT, base * LandType.ROAD_MULT) : base;
   }
 }
 
-/** Capacities: traders carry a lot for a land unit; ships carry far more. */
+/**
+ * Capacity ladder: a trader on foot carries some, an ox cart more, river barges more again,
+ * and sea ships the most. Crew = people needed to run it.
+ */
 export const MOVER_TYPES = {
-  trader: new LandType('trader', 'Trader', 25, 40, 1.5),
-  riverBoat: new BoatType('riverBoat', 'River barge', 40, 120, 1.2, [WATER.FRESH]),
-  ship: new BoatType('ship', 'Cog', 100, 300, 2.0, [WATER.SALT]),
+  trader: new LandType('trader', 'Trader', 25, 40, 1.5, 1),
+  cart: new LandType('cart', 'Ox cart', 40, 80, 1.1, 1),
+  riverBoat: new BoatType('riverBoat', 'River barge', 40, 120, 1.2, [WATER.FRESH], 2),
+  ship: new BoatType('ship', 'Cog', 100, 300, 2.0, [WATER.SALT], 6),
 } as const;
 export type MoverKey = keyof typeof MOVER_TYPES;
 export const MOVER_KEYS = Object.keys(MOVER_TYPES) as MoverKey[];

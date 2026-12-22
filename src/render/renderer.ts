@@ -1,35 +1,34 @@
-import { BIOMES, B, DEPOSIT_RESOURCE, T, isFresh, isLand } from '../sim/terrain';
+import { BUILDING } from '../sim/settlements';
 import { MOVER_KEYS } from '../sim/movers';
 import { MOVER_STRIDE } from '../sim/sim';
-import { hash2 } from '../sim/rng';
+import { T } from '../sim/terrain';
 import type { Camera } from './camera';
-import { HEX_H, HEX_W, HALF_W, ROW_H, hexX, hexY } from './hexgeom';
-import { ctx2d, newCanvas, rgb, type Canvas } from './sprites/pixel';
-import { VARIANTS, fertilityColor, type Atlas } from './sprites/tiles';
+import { GroundContext, bakeGround, hexRangeFor, overviewRGB } from './ground';
+import { HEX_H, HEX_W, ROW_H, hexX, hexY } from './hexgeom';
+import { drawProps } from './scatter';
+import { ctx2d, newCanvas, type Canvas } from './sprites/pixel';
+import type { PropAtlas } from './sprites/props';
+import type { Atlas } from './sprites/tiles';
 import type { WorldView } from './worldView';
 
-// Canvas 2D renderer. Works with no GPU: browsers rasterise Canvas 2D on the CPU when no
-// GPU is present, and accelerate it when one is.
+// Canvas 2D renderer. Works with no GPU (browsers rasterise Canvas 2D on the CPU when there is
+// none). Two kinds of drawing:
 //
-// Cost control:
-//  * The map is cut into chunks of CHUNK x CHUNK hexes. Each chunk is drawn once into an
-//    offscreen canvas and redrawn only when one of its hexes changes. A frame is then a few
-//    dozen chunk blits, not tens of thousands of tile draws (this is the main difference from
-//    SVG-based map tools, which re-rasterise every path on zoom).
-//  * Chunks are built lazily, at most BUILD_BUDGET per frame, and evicted LRU.
-//  * When zoomed far out, a 1-colour-per-hex overview image is drawn instead.
+//  * BAKED (static, cached): the map is cut into CHUNK x CHUNK world-pixel squares. A chunk is
+//    baked once — per-pixel ground (ground.ts), canal channels, then props and buildings with
+//    shadows (scatter.ts) — and re-baked only when one of its hexes changes. Chunks are built
+//    lazily (BUILD_BUDGET per frame) and evicted LRU. Far out, a one-colour-per-hex overview.
+//  * LIVE (every frame): movers, windmill sails, the hex grid when shown, the hover outline.
+//
+// Everything is drawn through ONE world→screen transform so chunk edges meet without seams.
 
-const CHUNK = 16;
-const CHUNK_PX_W = CHUNK * HEX_W + HALF_W;
-const CHUNK_PX_H = (CHUNK - 1) * ROW_H + HEX_H;
-const MAX_CHUNKS = 120;
-const BUILD_BUDGET = 6;
+const CHUNK = 256;
+const MAX_CHUNKS = 140;
+const BUILD_BUDGET = 2;
 /** Below this zoom, draw the overview image instead of chunks. */
 export const OVERVIEW_ZOOM = 0.45;
 /** World pixels per overview pixel. A hex becomes a 7x6 block. */
 const OV = 4;
-const TREE_SPOTS: readonly [number, number][] = [[4, 9], [15, 6], [9, 15], [17, 15], [12, 21]];
-const COLD_BIOMES: ReadonlySet<number> = new Set([B.TAIGA, B.TUNDRA, B.GLACIER]);
 
 export interface MoverFrame {
   data: Float32Array;
@@ -41,13 +40,31 @@ export class MapRenderer {
   private readonly cw: number;
   private readonly chh: number;
   private overview: Canvas;
+  readonly ground: GroundContext;
+  private readonly buildingsByHex = new Map<number, number[]>();
+  private readonly windmills: { x: number; y: number; phase: number }[] = [];
   fertilityOverlay = false;
+  showGrid = false;
   hover = -1;
-  lastFrame = { chunksDrawn: 0, chunksBuilt: 0, overview: false };
+  lastFrame = { chunksDrawn: 0, chunksBuilt: 0, overview: false, bakeMs: 0 };
 
-  constructor(private readonly view: WorldView, private readonly atlas: Atlas) {
-    this.cw = Math.ceil(view.w / CHUNK);
-    this.chh = Math.ceil(view.h / CHUNK);
+  constructor(private readonly view: WorldView, private readonly atlas: Atlas, private readonly props: PropAtlas) {
+    const worldW = view.w * HEX_W + HEX_W / 2, worldH = (view.h - 1) * ROW_H + HEX_H;
+    this.cw = Math.ceil(worldW / CHUNK);
+    this.chh = Math.ceil(worldH / CHUNK);
+    this.ground = new GroundContext(view);
+    view.buildings.forEach((b, k) => {
+      const list = this.buildingsByHex.get(b.hex) ?? [];
+      list.push(k);
+      this.buildingsByHex.set(b.hex, list);
+      if (b.kind === BUILDING.WINDMILL) {
+        const tower = props.windmill[b.variant % props.windmill.length];
+        const col = b.hex % view.w, row = (b.hex / view.w) | 0;
+        // Slot 0 sits 5 px below the hex centre (scatter.ts SLOTS).
+        const ax = hexX(col, row) + HEX_W / 2, ay = hexY(row) + HEX_H / 2 + 5;
+        this.windmills.push({ x: ax - tower.ax + tower.hubX, y: ay - tower.ay + tower.hubY, phase: b.variant });
+      }
+    });
     this.overview = newCanvas(view.w * 7 + 4, view.h * 6);
     this.rebuildOverview();
   }
@@ -58,38 +75,32 @@ export class MapRenderer {
     this.rebuildOverview();
   }
 
-  /** Called after the sim changes hexes. Neighbours are included by the sim because canal links span hexes. */
+  /** Called after the sim changes hexes: drop every chunk the hex (plus its props) can touch. */
   markDirty(indices: ArrayLike<number>) {
     const ctx = ctx2d(this.overview);
     for (let k = 0; k < indices.length; k++) {
       const i = indices[k];
       const col = i % this.view.w, row = (i / this.view.w) | 0;
-      this.chunks.delete(Math.floor(row / CHUNK) * this.cw + Math.floor(col / CHUNK));
+      const x = hexX(col, row), y = hexY(row);
+      for (let cy = Math.floor((y - 40) / CHUNK); cy <= Math.floor((y + HEX_H + 24) / CHUNK); cy++) {
+        for (let cx = Math.floor((x - 24) / CHUNK); cx <= Math.floor((x + HEX_W + 24) / CHUNK); cx++) this.chunks.delete(cy * this.cw + cx);
+      }
       this.paintOverviewHex(ctx, i);
     }
   }
 
-  private isCold(i: number) {
-    return COLD_BIOMES.has(this.view.biome[i]) || this.view.temperature[i] < 0;
-  }
-
-  private overviewColor(i: number): string {
-    const v = this.view;
-    const t = v.terrain[i];
-    if (t === T.OCEAN) return '#2b5d8a';
-    if (isFresh(t)) return t === T.CANAL ? '#6fb6d6' : '#4f9fc4';
-    if (this.fertilityOverlay) return fertilityColor(v.fertility[i]);
-    if (t === T.MOUNTAIN) return v.biome[i] === B.GLACIER ? '#dfeef3' : this.isCold(i) ? '#a9a8a4' : '#8a8174';
-    const b = BIOMES[v.biome[i]];
-    let [r, g, bl] = rgb(b.arid && v.fertility[i] > 0.3 ? '#b8b86a' : b.colors[0]);
-    const shade = (t === T.HILLS ? 0.88 : 1) * (v.forest[i] >= 2 ? 0.82 : 1);
-    r *= shade; g *= shade; bl *= shade;
-    return `rgb(${r | 0},${g | 0},${bl | 0})`;
-  }
-
   private paintOverviewHex(ctx: CanvasRenderingContext2D, i: number) {
-    const col = i % this.view.w, row = (i / this.view.w) | 0;
-    ctx.fillStyle = this.overviewColor(i);
+    const v = this.view;
+    const col = i % v.w, row = (i / v.w) | 0;
+    let [r, g, b] = overviewRGB(v, this.ground.oceanDist, i);
+    if (this.fertilityOverlay && v.terrain[i] !== T.OCEAN) {
+      const f = v.fertility[i];
+      r = 122 + (63 - 122) * f; g = 46 + (174 - 46) * f; b = 46 + (63 - 46) * f;
+    }
+    // Simple relief: lighter when higher than the upper-left neighbour.
+    const nw = v.nbr[i * 6 + 2];
+    const shade = nw >= 0 ? Math.max(0.75, Math.min(1.25, 1 + (v.altitude[i] - v.altitude[nw]) * 2.5)) : 1;
+    ctx.fillStyle = `rgb(${(r * shade) | 0},${(g * shade) | 0},${(b * shade) | 0})`;
     ctx.fillRect(col * 7 + (row & 1) * 4, row * 6, 7, 6);
   }
 
@@ -99,50 +110,21 @@ export class MapRenderer {
     for (let i = 0; i < this.view.n; i++) this.paintOverviewHex(ctx, i);
   }
 
-  private drawHex(ctx: CanvasRenderingContext2D, i: number, x: number, y: number) {
-    const v = this.view, a = this.atlas;
-    const t = v.terrain[i];
-    const variant = Math.floor(hash2(i, 3, v.seed) * VARIANTS);
-    if (t === T.OCEAN) { ctx.drawImage(a.ocean[variant], x, y); return; }
-    if (t === T.LAKE || t === T.RIVER) { ctx.drawImage(a.fresh[variant], x, y); return; }
-
-    // Land, or a canal dug through land: draw the land underneath first.
-    const landform = t === T.CANAL ? v.ground[i] : t;
-    const biome = v.biome[i];
-    if (landform === T.MOUNTAIN) {
-      ctx.drawImage(a.mountain[this.isCold(i) ? 1 : 0][variant], x, y);
-    } else {
-      const irrigated = BIOMES[biome].arid && v.fertility[i] > 0.3;
-      ctx.drawImage((irrigated ? a.irrigated[biome] : a.biome[biome])[variant], x, y);
-      if (landform === T.HILLS) ctx.drawImage(a.hills[variant], x, y);
-    }
-    if (t === T.CANAL) ctx.drawImage(a.canal[v.canalLinks[i]], x, y);
-    const f = v.forest[i];
-    const kind = BIOMES[biome].tree;
-    if (f > 0 && isLand(t) && kind !== 'none') {
-      const count = f === 1 ? 2 : f === 2 ? 3 : 5;
-      for (let k = 0; k < count; k++) {
-        const [sx, sy] = TREE_SPOTS[(k + variant) % TREE_SPOTS.length];
-        // Temperate forests mix in some conifers.
-        const tree = kind === 'broadleaf' && hash2(i, k, 11) < 0.3 ? a.trees.conifer : a.trees[kind];
-        ctx.drawImage(tree, x + sx, y + sy);
-      }
-    }
-    const dep = DEPOSIT_RESOURCE[v.deposit[i]];
-    if (dep) ctx.drawImage(a.icons[dep], x + 9, y + 20);
-    if (this.fertilityOverlay && isLand(t)) ctx.drawImage(a.fertility[Math.round(v.fertility[i] * 10)], x, y);
-  }
-
   private buildChunk(cx: number, cy: number): Canvas {
-    const c = newCanvas(CHUNK_PX_W, CHUNK_PX_H);
+    const ox = cx * CHUNK, oy = cy * CHUNK;
+    const c = newCanvas(CHUNK, CHUNK);
     const ctx = ctx2d(c);
-    const { w, h } = this.view;
-    const ox = cx * CHUNK * HEX_W, oy = cy * CHUNK * ROW_H;
-    for (let row = cy * CHUNK; row < Math.min(h, (cy + 1) * CHUNK); row++) {
-      for (let col = cx * CHUNK; col < Math.min(w, (cx + 1) * CHUNK); col++) {
-        this.drawHex(ctx, row * w + col, hexX(col, row) - ox, hexY(row) - oy);
-      }
+    const img = ctx.createImageData(CHUNK, CHUNK);
+    bakeGround(this.ground, img, ox, oy, this.fertilityOverlay);
+    ctx.putImageData(img, 0, 0);
+    // Canal channels, per hex.
+    const v = this.view;
+    const { r0, r1, c0, c1 } = hexRangeFor(ox, oy, CHUNK, CHUNK, v, 0);
+    for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) {
+      const i = row * v.w + col;
+      if (v.terrain[i] === T.CANAL) ctx.drawImage(this.atlas.canal[v.canalLinks[i]], hexX(col, row) - ox, hexY(row) - oy);
     }
+    drawProps(ctx, v, this.ground, this.props, this.buildingsByHex, ox, oy, CHUNK, CHUNK);
     return c;
   }
 
@@ -152,79 +134,117 @@ export class MapRenderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#0d1b2a';
     ctx.fillRect(0, 0, W, H);
-    const sx = (wx: number) => Math.round((wx - cam.x) * s);
-    const sy = (wy: number) => Math.round((wy - cam.y) * s);
-    const stats = { chunksDrawn: 0, chunksBuilt: 0, overview: cam.zoom < OVERVIEW_ZOOM };
+    const stats = { chunksDrawn: 0, chunksBuilt: 0, overview: cam.zoom < OVERVIEW_ZOOM, bakeMs: this.lastFrame.bakeMs };
 
-    // All map bitmaps are drawn through ONE world→screen transform. Rounding each chunk's
-    // rectangle separately leaves 1-px seams at non-integer zoom; a shared transform makes
-    // neighbouring chunk edges land on exactly the same device pixel.
+    // One shared world→screen transform for everything world-anchored (no seams between chunks).
     ctx.setTransform(s, 0, 0, s, Math.round(-cam.x * s), Math.round(-cam.y * s));
+    ctx.imageSmoothingEnabled = false;
+    const vx0 = cam.x, vy0 = cam.y, vx1 = cam.x + W / s, vy1 = cam.y + H / s;
+
     if (stats.overview) {
-      ctx.imageSmoothingEnabled = false;
       ctx.drawImage(this.overview, 0, 0, this.overview.width * OV, this.overview.height * OV);
     } else {
       ctx.imageSmoothingEnabled = cam.zoom < 1;
-      const [wx1, wy1] = [cam.x + W / s, cam.y + H / s];
-      const cx0 = Math.max(0, Math.floor((cam.x - HALF_W) / (CHUNK * HEX_W)));
-      const cy0 = Math.max(0, Math.floor((cam.y - HEX_H) / (CHUNK * ROW_H)));
-      const cx1 = Math.min(this.cw - 1, Math.floor(wx1 / (CHUNK * HEX_W)));
-      const cy1 = Math.min(this.chh - 1, Math.floor(wy1 / (CHUNK * ROW_H)));
-      for (let cy = cy0; cy <= cy1; cy++) {
-        for (let cx = cx0; cx <= cx1; cx++) {
-          const key = cy * this.cw + cx;
-          let c = this.chunks.get(key);
-          const ox = cx * CHUNK * HEX_W, oy = cy * CHUNK * ROW_H;
-          if (c) {
-            this.chunks.delete(key); // refresh LRU position
-            this.chunks.set(key, c);
-          } else if (stats.chunksBuilt < BUILD_BUDGET) {
-            c = this.buildChunk(cx, cy);
-            stats.chunksBuilt++;
-            this.chunks.set(key, c);
-            if (this.chunks.size > MAX_CHUNKS) this.chunks.delete(this.chunks.keys().next().value!);
-          } else {
-            // Not built yet: show the overview for this area for a frame or two.
-            ctx.drawImage(this.overview, ox / OV, oy / OV, CHUNK_PX_W / OV, CHUNK_PX_H / OV, ox, oy, CHUNK_PX_W, CHUNK_PX_H);
-            continue;
-          }
-          ctx.drawImage(c, ox, oy);
-          stats.chunksDrawn++;
+      const cx0 = Math.max(0, Math.floor(vx0 / CHUNK)), cy0 = Math.max(0, Math.floor(vy0 / CHUNK));
+      const cx1 = Math.min(this.cw - 1, Math.floor(vx1 / CHUNK)), cy1 = Math.min(this.chh - 1, Math.floor(vy1 / CHUNK));
+      // Build the chunks nearest the screen centre first.
+      const order: [number, number][] = [];
+      for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) order.push([cx, cy]);
+      const mx = (vx0 + vx1) / 2 / CHUNK, my = (vy0 + vy1) / 2 / CHUNK;
+      order.sort((a, b) => (a[0] + 0.5 - mx) ** 2 + (a[1] + 0.5 - my) ** 2 - ((b[0] + 0.5 - mx) ** 2 + (b[1] + 0.5 - my) ** 2));
+      for (const [cx, cy] of order) {
+        const key = cy * this.cw + cx;
+        let c = this.chunks.get(key);
+        const ox = cx * CHUNK, oy = cy * CHUNK;
+        if (c) {
+          this.chunks.delete(key); // refresh LRU position
+          this.chunks.set(key, c);
+        } else if (stats.chunksBuilt < BUILD_BUDGET) {
+          const t0 = performance.now();
+          c = this.buildChunk(cx, cy);
+          stats.bakeMs = performance.now() - t0;
+          stats.chunksBuilt++;
+          this.chunks.set(key, c);
+          if (this.chunks.size > MAX_CHUNKS) this.chunks.delete(this.chunks.keys().next().value!);
+        } else {
+          // Not baked yet: show the overview for this area for a frame or two.
+          ctx.drawImage(this.overview, ox / OV, oy / OV, CHUNK / OV, CHUNK / OV, ox, oy, CHUNK, CHUNK);
+          continue;
         }
+        ctx.drawImage(c, ox, oy);
+        stats.chunksDrawn++;
       }
     }
 
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
-    if (movers) this.drawMovers(ctx, movers, now, sx, sy, s);
+    if (!stats.overview) {
+      if (this.showGrid && cam.zoom >= 0.7) this.drawGrid(ctx, vx0, vy0, vx1, vy1);
+      this.drawSails(ctx, now, vx0, vy0, vx1, vy1);
+    }
+    if (movers) this.drawMovers(ctx, movers, now, cam.zoom);
     if (this.hover >= 0 && !stats.overview) {
       const col = this.hover % this.view.w, row = (this.hover / this.view.w) | 0;
-      const x = hexX(col, row), y = hexY(row);
-      ctx.drawImage(this.atlas.hover, sx(x), sy(y), sx(x + HEX_W) - sx(x), sy(y + HEX_H) - sy(y));
+      ctx.drawImage(this.atlas.hover, hexX(col, row), hexY(row));
     }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.lastFrame = stats;
   }
 
-  private drawMovers(ctx: CanvasRenderingContext2D, f: MoverFrame, now: number,
-    sx: (x: number) => number, sy: (y: number) => number, s: number) {
+  private drawGrid(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) {
+    const { r0, r1, c0, c1 } = hexRangeFor(x0, y0, x1 - x0, y1 - y0, this.view, 0);
+    ctx.globalAlpha = 0.35;
+    for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) ctx.drawImage(this.atlas.grid, hexX(col, row), hexY(row));
+    ctx.globalAlpha = 1;
+  }
+
+  /** Windmill sails turn slowly (about one revolution every 8 s), each mill out of phase. */
+  private drawSails(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const frames = this.props.sails;
+    const half = frames[0].width / 2;
+    for (const m of this.windmills) {
+      if (m.x < x0 - 20 || m.x > x1 + 20 || m.y < y0 - 20 || m.y > y1 + 20) continue;
+      const f = Math.floor((now / 250 + m.phase) % frames.length);
+      ctx.drawImage(frames[f], Math.round(m.x - half + 0.5), Math.round(m.y - half + 0.5));
+    }
+  }
+
+  private drawMovers(ctx: CanvasRenderingContext2D, f: MoverFrame, now: number, zoom: number) {
     const { w } = this.view;
     const centre = (i: number): [number, number] => {
       const col = i % w, row = (i / w) | 0;
-      return [hexX(col, row) + HEX_W / 2, hexY(row) + HEX_H / 2];
+      return [hexX(col, row) + HEX_W / 2, hexY(row) + HEX_H / 2 + 3];
     };
     const elapsed = (now - f.receivedAt) / 1000;
-    const scale = Math.max(1, Math.round(s));
+    // Far out, draw movers bigger than life so they stay visible.
+    const boost = zoom < 1 ? Math.min(3, 1 / zoom) : 1;
+    const list: { x: number; y: number; k: number; left: boolean }[] = [];
     for (let k = 0; k < f.data.length; k += MOVER_STRIDE) {
-      const sprites = this.atlas.movers[MOVER_KEYS[f.data[k]]];
-      if (!sprites) continue;
       const from = f.data[k + 1], to = f.data[k + 2];
       // Extrapolate between sim snapshots so motion looks smooth at 60 fps.
       const p = Math.min(1, f.data[k + 3] + f.data[k + 4] * elapsed);
       const [ax, ay] = centre(from), [bx, by] = centre(to);
-      const x = ax + (bx - ax) * p, y = ay + (by - ay) * p;
-      const img = bx < ax ? sprites[1] : sprites[0];
-      const dw = img.width * scale, dh = img.height * scale;
-      ctx.drawImage(img, sx(x) - dw / 2, sy(y) - dh / 2 - 2 * scale, dw, dh);
+      list.push({ x: ax + (bx - ax) * p, y: ay + (by - ay) * p, k, left: bx < ax });
+    }
+    list.sort((a, b) => a.y - b.y);
+    for (const { x, y, k, left } of list) {
+      const key = MOVER_KEYS[f.data[k]];
+      const id = k / MOVER_STRIDE;
+      if (key === 'trader' || key === 'cart') {
+        const prop = key === 'trader' ? this.props.traders[id % this.props.traders.length]
+          : this.props.carts[id % this.props.carts.length][left ? 1 : 0];
+        const sw = prop.sprite.width * boost, sh = prop.sprite.height * boost;
+        const dx = Math.round(x - prop.ax * boost), dy = Math.round(y - prop.ay * boost);
+        ctx.globalAlpha = 0.28;
+        ctx.drawImage(prop.shadow, dx + prop.sx * boost, dy + prop.sy * boost, prop.shadow.width * boost, prop.shadow.height * boost);
+        ctx.globalAlpha = 1;
+        ctx.drawImage(prop.sprite, dx, dy, sw, sh);
+      } else {
+        const sprites = this.atlas.movers[key];
+        if (!sprites) continue;
+        const img = left ? sprites[1] : sprites[0];
+        const dw = img.width * boost, dh = img.height * boost;
+        ctx.drawImage(img, Math.round(x - dw / 2), Math.round(y - dh / 2 - 3), dw, dh);
+      }
     }
   }
 }
