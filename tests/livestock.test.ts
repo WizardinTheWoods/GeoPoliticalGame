@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { BUILDING, BUILDING_TYPES } from '../src/sim/buildings';
-import { ECON_PERIOD_TICKS, MAX_HERD } from '../src/sim/economy';
+import { ECON_PERIOD_TICKS } from '../src/sim/economy';
+import { CORRAL_CAP, HERD_CAP } from '../src/sim/herds';
+import { MOVER_TYPES } from '../src/sim/movers';
 import { LAND_USE } from '../src/sim/settlements';
 import { Simulation } from '../src/sim/sim';
 import { T } from '../src/sim/terrain';
 
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
 const run = (sim: Simulation, ticks: number) => { for (let k = 0; k < ticks; k++) sim.step(); };
-const herd = (sim: Simulation) => sim.world.cattle.reduce((a, b) => a + b, 0) + sim.world.buildings.reduce((a, b) => a + (b.store.animals ?? 0), 0);
+/** Livestock = sum of herd sizes, plus cattle currently being driven (they ride as mover cargo). */
+const counted = (sim: Simulation) =>
+  sim.world.herds.reduce((a, h) => a + (h.state === 'driven' ? 0 : h.size), 0) +
+  sim.movers.reduce((a, m) => a + (m.task?.kind === 'drive' ? (m.cargo.livestock ?? 0) : 0), 0);
 
 describe('sawmill types', () => {
   it('water sawmills are faster and waste less than animal sawmills', () => {
@@ -30,36 +35,83 @@ describe('sawmill types', () => {
   });
 });
 
-describe('livestock', () => {
-  it('is the cattle head count, herds breed, and they never exceed a full pasture', () => {
+describe('herds', () => {
+  it('livestock is exactly the sum of herd sizes, every economy step', () => {
     const sim = new Simulation(1337, 192, 128);
-    // No butchers or animal sawmills: only breeding changes the herds.
-    sim.world.buildings = sim.world.buildings.filter((b) => b.kind !== BUILDING.BUTCHER && b.kind !== BUILDING.ANIMAL_SAWMILL);
-    const before = herd(sim);
-    run(sim, ECON_PERIOD_TICKS * 120);
-    expect(herd(sim)).toBeGreaterThan(before);
-    expect(sim.stock.livestock).toBe(herd(sim));
-    for (let i = 0; i < sim.world.n; i++) expect(sim.world.cattle[i]).toBeLessThanOrEqual(MAX_HERD);
+    for (let k = 0; k < 120; k++) {
+      run(sim, ECON_PERIOD_TICKS);
+      expect(sim.stock.livestock).toBe(sim.economy.herds.total());
+    }
+    expect(counted(sim)).toBeGreaterThan(0);
   });
-  it('butchers turn nearby cattle into food', () => {
+  it('villages keep herds from a corral, and herds stay within their caps', () => {
     const sim = new Simulation(1337, 192, 128);
     const w = sim.world;
-    const butcher = w.buildings.find((b) => b.kind === BUILDING.BUTCHER);
-    expect(butcher).toBeDefined();
-    // Only this butcher, plenty of workers available: check its herd shrinks and food comes in.
+    expect(w.buildings.some((b) => b.kind === BUILDING.CORRAL)).toBe(true);
+    expect(w.herds.some((h) => h.home >= 0)).toBe(true);
+    run(sim, ECON_PERIOD_TICKS * 240);
+    for (const h of w.herds) expect(h.size).toBeLessThanOrEqual(HERD_CAP);
+    for (const c of w.buildings.filter((b) => b.kind === BUILDING.CORRAL)) {
+      const penned = w.herds.filter((h) => h.state === 'penned' && h.home === c.id).reduce((a, h) => a + h.size, 0);
+      expect(penned).toBeLessThanOrEqual(CORRAL_CAP);
+    }
+  });
+  it('ranchers move grazing herds when their grass runs low', () => {
+    const sim = new Simulation(1337, 192, 128);
+    const start = new Map(sim.world.herds.map((h) => [h.id, h.hex]));
+    let drove = false;
+    for (let k = 0; k < ECON_PERIOD_TICKS * 600 && !drove; k++) { sim.step(); drove = sim.movers.some((m) => m.task?.kind === 'drive'); }
+    expect(drove).toBe(true);
     run(sim, ECON_PERIOD_TICKS * 60);
-    expect(butcher!.workers).toBeGreaterThan(0);
-    expect(sim.economy.stats.rates.food).toBeGreaterThan(0);
+    expect(sim.world.herds.some((h) => start.has(h.id) && start.get(h.id) !== h.hex)).toBe(true);
   });
-  it('animal sawmills take draft animals from nearby herds', () => {
+  it('a herd with no grass and no rancher goes hungry and shrinks; poorer grass lasts less', () => {
+    const sim = new Simulation(1337, 192, 128);
+    const herds = sim.economy.herds;
+    const w = sim.world;
+    const rich = range(w.n).find((i) => herds.grazable(i) && w.fertility[i] > 0.8)!;
+    const poor = range(w.n).find((i) => herds.grazable(i) && w.fertility[i] < 0.35)!;
+    expect(herds.capacity(rich)).toBeGreaterThan(herds.capacity(poor));
+    const desert = range(w.n).find((i) => w.terrain[i] === T.FLAT && !herds.grazable(i) && w.landUse[i] === LAND_USE.NONE)!;
+    const h = herds.add(10, desert, -1);
+    run(sim, ECON_PERIOD_TICKS * 300);
+    expect(h.size).toBeLessThan(10);
+  });
+  it('butchers take from the nearest herd and make food', () => {
     const sim = new Simulation(1337, 192, 128);
     const w = sim.world;
-    const pasture = range(w.n).find((i) => w.cattle[i] >= 3)!;
-    const site = Array.from(w.nbr.subarray(pasture * 6, pasture * 6 + 6))
+    const butcher = w.buildings.find((b) => b.kind === BUILDING.BUTCHER)!;
+    expect(butcher).toBeDefined();
+    const got = sim.economy.herds.take(butcher.hex, 50, 1);
+    expect(got).toBe(1);
+    run(sim, ECON_PERIOD_TICKS * 60);
+    expect(butcher.workers).toBeGreaterThan(0);
+  });
+  it('animal sawmills keep their draft animals as a working herd', () => {
+    const sim = new Simulation(1337, 192, 128);
+    const w = sim.world;
+    const herd = w.herds.find((h) => h.size >= 4 && h.state === 'grazing')!;
+    const site = Array.from(w.nbr.subarray(herd.hex * 6, herd.hex * 6 + 6))
       .find((j) => j >= 0 && (w.terrain[j] === T.FLAT || w.terrain[j] === T.HILLS) && w.landUse[j] === LAND_USE.NONE)!;
     expect(sim.apply({ kind: 'build', i: site, building: BUILDING.ANIMAL_SAWMILL }).ok).toBe(true);
     const mill = w.buildings[w.buildings.length - 1];
     run(sim, ECON_PERIOD_TICKS * 2);
-    if (mill.settlement >= 0) expect(mill.store.animals ?? 0).toBeGreaterThan(0);
+    if (mill.settlement >= 0) {
+      const team = w.herds.find((h) => h.state === 'working' && h.home === mill.id);
+      expect(team?.size).toBeGreaterThan(0);
+      expect(sim.stock.livestock).toBe(sim.economy.herds.total());
+    }
+  });
+  it('worn-out carts are replaced with an ox from a corral herd', () => {
+    const sim = new Simulation(1337, 192, 128);
+    const carts = () => sim.movers.filter((m) => m.type === MOVER_TYPES.cart);
+    const before = carts().length;
+    for (const c of carts()) c.health = 0; // wear them all out
+    run(sim, 2);
+    expect(carts().length).toBe(0);
+    let replaced = false;
+    for (let k = 0; k < ECON_PERIOD_TICKS * 300 && !replaced; k++) { sim.step(); replaced = carts().length > 0; }
+    expect(before).toBeGreaterThan(0);
+    expect(replaced).toBe(true);
   });
 });

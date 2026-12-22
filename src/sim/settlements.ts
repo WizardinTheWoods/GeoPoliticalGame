@@ -20,7 +20,7 @@ export const LAND_USE = {
   WINDMILL: 5,
   /** Dense town district: cobbled ground, terraced row houses. */
   URBAN: 6,
-  /** Grazing land with a cattle herd (World.cattle). */
+  /** (Unused: herds are entities now and graze any open grass.) */
   PASTURE: 7,
   /** A sawmill or woodcutter camp. */
   INDUSTRY: 8,
@@ -177,13 +177,24 @@ export function generateSettlements(world: World, seed: number): void {
       }
     }
 
-    // Cattle grazing on open grassland nearby.
-    const pastures = ring.filter((r) => r.d >= 2 && r.d <= 5 && landUse[r.i] === LAND_USE.NONE && terrain[r.i] === T.FLAT &&
-      (biome[r.i] === B.GRASSLAND || biome[r.i] === B.SAVANNA) && forest[r.i] <= 1).slice(0, 1 + tier);
+    // Cattle: herds grazing open grass nearby. Villages and towns keep them from a corral, whose
+    // ranchers move them between pastures; a hamlet's herd just grazes where it is.
+    const grazeOk = (i: number) => terrain[i] === T.FLAT && landUse[i] === LAND_USE.NONE && forest[i] <= 1 &&
+      (biome[i] === B.GRASSLAND || biome[i] === B.SAVANNA || biome[i] === B.TEMPERATE_FOREST || biome[i] === B.COLD_DESERT) && fertility[i] >= 0.15;
+    const grazing = ring.filter((r) => r.d >= 2 && r.d <= 5 && grazeOk(r.i));
+    let corralId = -1;
+    if (tier >= 1 && grazing.length) {
+      const spot = ring.find((r) => r.d >= 1 && r.d <= 4 && landUse[r.i] === LAND_USE.NONE && (terrain[r.i] === T.FLAT || terrain[r.i] === T.HILLS));
+      if (spot) {
+        landUse[spot.i] = LAND_USE.INDUSTRY;
+        s.hexes.push(spot.i);
+        add(BUILDING.CORRAL, spot.i, 0, 10, id);
+        corralId = world.buildings[world.buildings.length - 1].id;
+      }
+    }
+    const pastures = grazing.filter((r) => landUse[r.i] === LAND_USE.NONE).slice(0, 1 + tier);
     for (const { i } of pastures) {
-      landUse[i] = LAND_USE.PASTURE;
-      world.cattle[i] = 3 + Math.floor(h(i, 8) * 4);
-      s.fields.push(i);
+      world.herds.push({ id: world.nextHerdId++, size: 4 + Math.floor(h(i, 8) * 5), hex: i, state: 'grazing', home: corralId, hunger: 0 });
     }
 
     // A butcher's shop near the centre of villages and towns that keep cattle.

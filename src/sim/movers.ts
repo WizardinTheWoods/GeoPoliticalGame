@@ -72,6 +72,8 @@ export class LandType extends MoverType {
  * and sea ships the most. Crew = people needed to run it.
  */
 export const MOVER_TYPES = {
+  /** A rancher driving a herd (the cattle ride as 'livestock' cargo). */
+  herd: new LandType('herd', 'Herd and rancher', 30, 25, 0.7, 1),
   /** A townsperson on foot: errands between buildings, woodcutting trips. */
   person: new LandType('person', 'Person', 10, 10, 1.2, 0),
   trader: new LandType('trader', 'Trader', 25, 40, 1.5, 1),
@@ -95,8 +97,9 @@ export type MoverTask =
   | { kind: 'errand'; home: number; target: number; phase: 'go' | 'return' }
   | { kind: 'chop'; home: number; forestHex: number; phase: 'go' | 'chopping' | 'return'; until: number }
   | { kind: 'haul'; from: number; to: number; phase: 'pickup' | 'deliver' }
-  | { kind: 'raft'; from: number; to: number };
-export const TASK_CODES = { none: 0, errand: 1, chop: 2, haul: 3, raft: 4 } as const;
+  | { kind: 'raft'; from: number; to: number }
+  | { kind: 'drive'; herd: number; corral: number; purpose: 'graze' | 'pen' | 'cart'; dest: number };
+export const TASK_CODES = { none: 0, errand: 1, chop: 2, haul: 3, raft: 4, drive: 5 } as const;
 
 export class Mover {
   health: number;
@@ -109,6 +112,8 @@ export class Mover {
   /** 0..1 progress toward path[seg + 1]. */
   progress = 0;
   task: MoverTask | null = null;
+  /** Settlement that owns it (ox carts), or -1. */
+  owner = -1;
 
   constructor(readonly id: number, readonly type: MoverType, public at: number) {
     this.health = type.maxHealth;
@@ -148,16 +153,19 @@ export class Mover {
     return this.moving ? this.effectiveSpeed / this.costs[this.seg + 1] : 0;
   }
 
-  /** Called once per tick by the movement system. */
-  advance(dt: number) {
+  /** Called once per tick by the movement system. Returns how many hexes it entered. */
+  advance(dt: number): number {
+    let entered = 0;
     while (dt > 0 && this.moving) {
       const rate = this.segmentSpeed;
       const need = (1 - this.progress) / rate;
-      if (need > dt) { this.progress += rate * dt; return; }
+      if (need > dt) { this.progress += rate * dt; return entered; }
       dt -= need;
       this.progress = 0;
       this.seg++;
       this.at = this.path[this.seg];
+      entered++;
     }
+    return entered;
   }
 }

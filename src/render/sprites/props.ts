@@ -464,6 +464,34 @@ export function butcherShop(variant: number): Prop {
   return makeProp(p.canvas(), 7, 15);
 }
 
+/**
+ * Corral: a fenced pen with a gate and a small hay shelter. Penned cattle are drawn live inside
+ * the pen (CORRAL_PEN is the pen's interior box relative to the anchor).
+ */
+export const CORRAL_PEN: readonly [number, number, number, number] = [-10, -9, 20, 7];
+export function corral(variant: number): Prop {
+  const w = 28, h = 18;
+  const p = new Pix(w, h);
+  const post = rgb('#4a3622'), rail = rgb('#7a5a36');
+  // Trodden earth inside.
+  for (let y = 6; y <= 15; y++) for (let x = 3; x <= 24; x++) p.set(x, y, hash2(x, y, variant + 60) > 0.6 ? rgb('#6e5236') : rgb('#7c5e3e'));
+  // Back fence.
+  for (let x = 3; x <= 24; x++) p.set(x, 6, rail);
+  for (let x = 3; x <= 24; x += 3) { p.set(x, 5, post); p.set(x, 6, post); }
+  // Side fences.
+  for (let y = 6; y <= 15; y++) { p.set(3, y, y % 3 === 0 ? post : rail); p.set(24, y, y % 3 === 0 ? post : rail); }
+  // Front fence with a gate gap.
+  for (let x = 3; x <= 24; x++) if (x < 12 || x > 15) { p.set(x, 15, rail); p.set(x, 13, rail); }
+  for (let x = 3; x <= 24; x += 3) if (x < 12 || x > 15) { p.set(x, 12, post); p.set(x, 13, post); p.set(x, 14, post); p.set(x, 15, post); }
+  // Hay shelter at the back left.
+  const roof = ROOFS[0];
+  for (let r = 0; r < 3; r++) for (let x = 2; x <= 10; x++) p.set(x, 1 + r, roof[r === 0 ? 3 : 2 - (r % 2)]);
+  p.set(3, 4, post); p.set(9, 4, post); p.set(3, 5, post); p.set(9, 5, post);
+  p.rect(5, 4, 3, 2, '#c8a85a'); // hay
+  p.outline('#1a120c', 170);
+  return makeProp(p.canvas(), 14, 16);
+}
+
 /** Woodcutter camp: a small log cabin, a chopping block with an axe, and stacked logs. */
 export function woodcutterCamp(variant: number): Prop {
   const w = 20, h = 15;
@@ -625,6 +653,7 @@ export interface PropAtlas {
   sawmill: Prop[];
   animalSawmill: Prop[];
   butcher: Prop[];
+  corral: Prop[];
   waterWheel: Canvas[];
   woodcutter: Prop[];
   cows: [Prop, Prop][];
@@ -671,6 +700,7 @@ export function buildPropAtlas(): PropAtlas {
     sawmill: range(2).map((v) => sawmill(v)),
     animalSawmill: range(2).map((v) => animalSawmill(v)),
     butcher: range(2).map((v) => butcherShop(v)),
+    corral: range(2).map((v) => corral(v)),
     waterWheel: waterWheelFrames(),
     woodcutter: range(2).map((v) => woodcutterCamp(v)),
     cows: range(2).map((v) => { const c = cow(v); return [c, mirrored(c)]; }),

@@ -65,7 +65,6 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
         : type.industry !== 'none' ? LAND_USE.INDUSTRY
         : cmd.building === BUILDING.ROW_HOUSE ? LAND_USE.URBAN : (w.landUse[i] === LAND_USE.URBAN ? LAND_USE.URBAN : LAND_USE.HOUSING);
       w.forest[i] = 0;
-      w.cattle[i] = 0;
       return ok([i], true);
     }
     case 'demolish': {
@@ -75,7 +74,9 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       const use = w.landUse[i];
       if (!had && use === LAND_USE.NONE) return no('Nothing to demolish there.');
       w.landUse[i] = LAND_USE.NONE;
-      w.cattle[i] = 0;
+      // Herds whose corral was demolished have no home now.
+      const ids = new Set(w.buildings.map((b) => b.id));
+      for (const h of w.herds) if (h.home >= 0 && !ids.has(h.home)) { h.home = -1; if (h.state === 'penned') h.state = 'grazing'; }
       return ok([i], had);
     }
     case 'road': {
@@ -133,15 +134,18 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       return ok([i]);
     }
     case 'cattle': {
+      // A new herd of four, kept by the nearest corral within 6 hexes (if any).
       if (t !== T.FLAT && t !== T.HILLS) return no('Cattle need flat land or hills.');
-      if (w.landUse[i] !== LAND_USE.NONE && w.landUse[i] !== LAND_USE.PASTURE) return no('Something is already using that hex.');
-      const b = w.biome[i];
-      if (b === B.GLACIER || b === B.HOT_DESERT || b === B.WETLAND) return no(`Cattle can't graze in ${BIOMES[b].name.toLowerCase()}.`);
-      if (w.cattle[i] >= 8) return no('That pasture is full.');
-      w.landUse[i] = LAND_USE.PASTURE;
-      w.cattle[i] = Math.min(8, w.cattle[i] + 2);
-      w.forest[i] = 0;
-      return ok([i]);
+      const bm = w.biome[i];
+      if (bm === B.GLACIER || bm === B.HOT_DESERT || bm === B.WETLAND) return no(`Cattle can't graze in ${BIOMES[bm].name.toLowerCase()}.`);
+      let home = -1, best = 7;
+      for (const c of w.buildings) {
+        if (BUILDING_TYPES[c.kind].industry !== 'ranch') continue;
+        const d = hexDistance(w.col(c.hex), w.row(c.hex), w.col(i), w.row(i));
+        if (d < best) { best = d; home = c.id; }
+      }
+      sim.economy.herds.add(4, i, home);
+      return ok([]);
     }
     case 'spawn': {
       const type = MOVER_TYPES[cmd.mover as MoverKey];

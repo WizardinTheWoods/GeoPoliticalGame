@@ -15,6 +15,10 @@ import { SPEEDS, TopBar, type Tool } from './ui/topbar';
 import { buildToolsMenu, markActiveTool, toolById } from './ui/tools';
 import { MoverPanel } from './ui/moverPanel';
 import { BuildingPanel } from './ui/buildingPanel';
+import { HerdPanel } from './ui/herdPanel';
+import { hideTip, installTooltips, showTipAt } from './ui/tooltip';
+import { BUILDING_TYPES } from './sim/buildings';
+import { HERD_STRIDE } from './sim/herds';
 import { buildDevTools } from './ui/devtools';
 import { RENDER_TUNABLES } from './render/tunables';
 
@@ -73,6 +77,22 @@ const buildingPanel = new BuildingPanel(document.getElementById('building-panel'
   if (renderer) renderer.selectedBuilding = -1;
 });
 
+const herdPanel = new HerdPanel(document.getElementById('herd-panel')!, propAtlas, () => view, () => {
+  herdPanel.close();
+  if (renderer) renderer.selectedHerd = -1;
+});
+installTooltips();
+
+/** T key and the Tools button: open the menu, or (if a tool is out or the menu is open) put it all away. */
+function toggleTools() {
+  if (tool !== 'inspect' || !toolsMenu.classList.contains('hidden')) {
+    toolsMenu.classList.add('hidden');
+    topbar.setTool('inspect');
+  } else {
+    toolsMenu.classList.remove('hidden');
+  }
+}
+
 const applyGrid = () => { if (renderer) renderer.showGrid = gridOn || tool !== 'inspect'; };
 const topbar = new TopBar(document.getElementById('topbar')!, {
   onTool: (t) => {
@@ -81,7 +101,7 @@ const topbar = new TopBar(document.getElementById('topbar')!, {
     markActiveTool(toolsMenu, t);
     applyGrid();
   },
-  onToolsMenu: () => toolsMenu.classList.toggle('hidden'),
+  onToolsMenu: () => toggleTools(),
   onDev: () => devEl.classList.toggle('hidden'),
   onFertility: (on) => renderer?.setFertilityOverlay(on),
   onGallery: () => galleryEl.classList.toggle('hidden'),
@@ -98,6 +118,7 @@ function onSimMessage(m: FromWorker) {
       applyGrid();
       moverPanel.close();
       buildingPanel.close();
+      herdPanel.close();
       if (topbar.fertility) renderer.setFertilityOverlay(true);
       // Open on the first town (settlements are ordered best site first), else near the centre.
       const town = view.settlements.find((st) => st.tier === 2) ?? view.settlements[0];
@@ -116,6 +137,8 @@ function onSimMessage(m: FromWorker) {
       moverPanel.update(m.movers);
       buildingPanel.update(m.buildings);
       renderer?.setBuildingState(m.buildings);
+      renderer?.setHerds(m.herds);
+      herdPanel.update(m.herds);
       break;
     case 'hexes':
       if (view?.apply(m)) { renderer?.listsChanged(); buildingPanel.update(lastTick?.buildings ?? null); }
@@ -127,7 +150,8 @@ function onSimMessage(m: FromWorker) {
       break;
   }
 }
-buildToolsMenu(toolsMenu, (id) => { topbar.setTool(id); toolsMenu.classList.add('hidden'); });
+// Picking the tool that is already out puts it away.
+buildToolsMenu(toolsMenu, (id) => { topbar.setTool(id === tool ? 'inspect' : id); toolsMenu.classList.add('hidden'); });
 buildDevTools(devEl, {
   onRebake: () => renderer?.rebakeAll(),
   onSimTune: (key, value) => send({ type: 'tune', key, value }),
@@ -201,8 +225,43 @@ canvas.addEventListener('pointermove', (e) => {
     if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
     if (drag.moved) { cam.x = drag.cx - dx / cam.zoom; cam.y = drag.cy - dy / cam.zoom; }
   }
-  if (renderer) { renderer.hover = hexUnderMouse(); updateInfo(); }
+  if (renderer) { renderer.hover = hexUnderMouse(); updateInfo(); hoverTip(e.clientX, e.clientY); }
 });
+
+/** Name whatever is under the cursor (mover, herd or building) in a tooltip beside it. */
+function hoverTip(cx: number, cy: number) {
+  if (!renderer || !view || drag?.moved) { hideTip(); return; }
+  const [wx, wy] = cam.toWorld(mouse[0], mouse[1]);
+  const m = movers ? renderer.moverAt(wx, wy, 8 / Math.min(1, cam.zoom)) : -1;
+  if (m >= 0 && movers) {
+    for (let o = 0; o < movers.data.length; o += MOVER_STRIDE) {
+      if (movers.data[o + MS.ID] !== m) continue;
+      const type = MOVER_TYPES[MOVER_KEYS[movers.data[o + MS.TYPE]]];
+      const used = movers.data[o + MS.USED], cap = movers.data[o + MS.CAPACITY];
+      showTipAt(`${type.name}\nCargo ${Math.round(used)} / ${cap} CU\nClick for details`, cx, cy);
+      return;
+    }
+  }
+  const h = lastTick ? renderer.herdAt(wx, wy, 14) : -1;
+  if (h >= 0 && lastTick) {
+    for (let o = 0; o < lastTick.herds.length; o += HERD_STRIDE) {
+      if (lastTick.herds[o] !== h) continue;
+      const size = lastTick.herds[o + 2], state = lastTick.herds[o + 3];
+      showTipAt(`Herd: ${size} cattle\n${['Grazing', 'Penned', 'On the move', 'Working'][state]}\nClick for details`, cx, cy);
+      return;
+    }
+  }
+  const b = renderer.buildingAt(wx, wy);
+  if (b >= 0) {
+    const bd = view.buildings.find((x) => x.id === b);
+    if (bd) {
+      const t = BUILDING_TYPES[bd.kind];
+      showTipAt(`${t.name}\n${t.residents ? `Home for up to ${t.residents}` : `Up to ${t.jobs} workers`}\nClick for details`, cx, cy);
+      return;
+    }
+  }
+  hideTip();
+}
 canvas.addEventListener('pointerup', () => {
   if (drag && !drag.moved && renderer && view) {
     const [wx, wy] = cam.toWorld(mouse[0], mouse[1]);
@@ -213,7 +272,9 @@ canvas.addEventListener('pointerup', () => {
     } else {
       // Inspect: click a mover (boat, cart, trader, person) for its cargo, else a building for its stats.
       const m = movers ? renderer.moverAt(wx, wy, 10 / Math.min(1, cam.zoom)) : -1;
+      const herd = m < 0 && lastTick ? renderer.herdAt(wx, wy, 14) : -1;
       if (m >= 0 && movers) { moverPanel.open(m, movers.data); renderer.selectedMover = m; }
+      else if (herd >= 0 && lastTick) { herdPanel.open(herd, lastTick.herds); renderer.selectedHerd = herd; }
       else {
         const b = renderer.buildingAt(wx, wy);
         if (b >= 0) { buildingPanel.open(b, lastTick?.buildings ?? null); renderer.selectedBuilding = b; }
@@ -222,7 +283,7 @@ canvas.addEventListener('pointerup', () => {
   }
   drag = null;
 });
-canvas.addEventListener('pointerleave', () => { if (renderer) { renderer.hover = -1; updateInfo(); } });
+canvas.addEventListener('pointerleave', () => { if (renderer) { renderer.hover = -1; updateInfo(); } hideTip(); });
 // One mouse-wheel notch (deltaY ≈ 100) zooms by RENDER_TUNABLES.wheelStep (default 1.3×).
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -235,7 +296,7 @@ window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement) return;
   const k = e.key.toLowerCase();
   if (k === '`') { devEl.classList.toggle('hidden'); return; }
-  if (k === 't') { toolsMenu.classList.toggle('hidden'); return; }
+  if (k === 't') { toggleTools(); return; }
   keys.add(k);
   if (k === 'f') topbar.toggleFertility();
   else if (k === 'c') topbar.setTool('canal');

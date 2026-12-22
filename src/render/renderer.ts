@@ -6,7 +6,9 @@ import type { Camera } from './camera';
 import { GroundContext, bakeGround, hexRangeFor, overviewRGB } from './ground';
 import { HEX_H, HEX_W, ROW_H, hexX, hexY } from './hexgeom';
 import { SLOTS, buildingProp, drawProps } from './scatter';
-import { GIN_OFFSET, WATER_WHEEL_OFFSET } from './sprites/props';
+import { CORRAL_PEN, GIN_OFFSET, WATER_WHEEL_OFFSET } from './sprites/props';
+import { COWS_PER_SPRITE, HERD_STRIDE } from '../sim/herds';
+import { CARGO_KEYS } from '../sim/resources';
 import { BUILDING_STRIDE } from '../sim/economy';
 import { hash2 } from '../sim/rng';
 import { ctx2d, newCanvas, type Canvas } from './sprites/pixel';
@@ -248,7 +250,7 @@ export class MapRenderer {
       if (this.showGrid && cam.zoom >= 0.7) this.drawGrid(ctx, vx0, vy0, vx1, vy1);
       this.drawSails(ctx, now, vx0, vy0, vx1, vy1);
       this.drawMillWorks(ctx, now, vx0, vy0, vx1, vy1);
-      this.drawCattle(ctx, now, vx0, vy0, vx1, vy1);
+      this.drawHerds(ctx, now, vx0, vy0, vx1, vy1);
       if (this.selectedBuilding >= 0) {
         const b = this.view.buildings.find((x) => x.id === this.selectedBuilding);
         if (b) {
@@ -306,29 +308,64 @@ export class MapRenderer {
     }
   }
 
-  /** Cows graze on pasture hexes: each wanders a little around its spot, flipping to face its way. */
-  private drawCattle(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
-    const v = this.view;
-    const { r0, r1, c0, c1 } = hexRangeFor(x0, y0, x1 - x0, y1 - y0, v, 0);
-    ctx.globalAlpha = 1;
-    for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) {
-      const i = row * v.w + col;
-      const n = v.cattle[i];
-      if (!n) continue;
-      const cx = hexX(col, row) + HEX_W / 2, cy = hexY(row) + HEX_H / 2;
-      for (let k = 0; k < n; k++) {
-        const phase = hash2(i, k, 41) * 6.28, speed = 0.00025 + hash2(i, k, 42) * 0.0002;
-        const bx = cx + (hash2(i, k, 43) - 0.5) * 18, by = cy + (hash2(i, k, 44) - 0.5) * 12;
+  /** Latest herd snapshot ([id, hex, size, state, home, grass, grassCap] each). */
+  private herds: Float32Array = new Float32Array(0);
+  /** Herd id to highlight, or -1. */
+  selectedHerd = -1;
+  private herdHits: number[] = [];
+
+  setHerds(snap: Float32Array) { this.herds = snap; }
+
+  /** Where a parked herd is drawn: penned herds inside their corral, others around the hex centre. */
+  private herdSpot(home: number, hex: number, state: number): [number, number] {
+    if (state === 1) {
+      const c = this.view.buildings.find((b) => b.id === home);
+      if (c) { const [x, y] = this.buildingAnchor(c); return [x + CORRAL_PEN[0] + CORRAL_PEN[2] / 2, y + CORRAL_PEN[1] + CORRAL_PEN[3] / 2]; }
+    }
+    const col = hex % this.view.w, row = (hex / this.view.w) | 0;
+    return [hexX(col, row) + HEX_W / 2, hexY(row) + HEX_H / 2];
+  }
+
+  /** Herds: one cow sprite per COWS_PER_SPRITE head (a full corral of 25 shows 8), wandering a little. */
+  private drawHerds(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const snap = this.herds;
+    const hits: number[] = [];
+    for (let o = 0; o < snap.length; o += HERD_STRIDE) {
+      const [id, hex, size, state, home] = [snap[o], snap[o + 1], snap[o + 2], snap[o + 3], snap[o + 4]];
+      if (state === 2 || state === 3 || size <= 0) continue; // driven herds are movers; working ones are at the gin
+      const [cx, cy] = this.herdSpot(home, hex, state);
+      if (cx < x0 - 30 || cx > x1 + 30 || cy < y0 - 30 || cy > y1 + 30) continue;
+      hits.push(cx, cy, id);
+      const sprites = Math.min(8, Math.ceil(size / COWS_PER_SPRITE));
+      const spreadX = state === 1 ? CORRAL_PEN[2] - 4 : 20, spreadY = state === 1 ? CORRAL_PEN[3] - 1 : 12;
+      for (let k = 0; k < sprites; k++) {
+        const phase = hash2(id, k, 41) * 6.28, speed = 0.00025 + hash2(id, k, 42) * 0.0002;
+        const bx = cx + (hash2(id, k, 43) - 0.5) * spreadX, by = cy + (hash2(id, k, 44) - 0.5) * spreadY;
         const t = now * speed + phase;
-        const x = Math.round(bx + Math.sin(t) * 3), y = Math.round(by + Math.sin(t * 0.7) * 1.5);
-        const facingLeft = Math.cos(t) < 0;
-        const prop = this.props.cows[(i + k) % this.props.cows.length][facingLeft ? 1 : 0];
+        const x = Math.round(bx + Math.sin(t) * (state === 1 ? 1.5 : 3)), y = Math.round(by + Math.sin(t * 0.7) * 1);
+        const prop = this.props.cows[(id + k) % this.props.cows.length][Math.cos(t) < 0 ? 1 : 0];
         ctx.globalAlpha = RENDER_TUNABLES.shadowAlpha;
         ctx.drawImage(prop.shadow, x - prop.ax + prop.sx, y - prop.ay + prop.sy);
         ctx.globalAlpha = 1;
         ctx.drawImage(prop.sprite, x - prop.ax, y - prop.ay);
       }
+      if (id === this.selectedHerd) {
+        ctx.strokeStyle = '#ffd75e'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.ellipse(cx, cy + 2, spreadX / 2 + 5, spreadY / 2 + 4, 0, 0, Math.PI * 2); ctx.stroke();
+      }
     }
+    this.herdHits = hits;
+  }
+
+  /** The herd drawn nearest a world point (within `radius`), or -1. */
+  herdAt(wx: number, wy: number, radius: number): number {
+    let best = -1, bd = radius * radius;
+    for (let k = 0; k < this.herdHits.length; k += 3) {
+      const dx = this.herdHits[k] - wx, dy = this.herdHits[k + 1] - wy;
+      const d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = this.herdHits[k + 2]; }
+    }
+    return best;
   }
 
   private drawMovers(ctx: CanvasRenderingContext2D, f: MoverFrame, now: number, zoom: number) {
@@ -360,6 +397,20 @@ export class MapRenderer {
         ctx.beginPath();
         ctx.ellipse(x, y, 9 * boost, 4 * boost, 0, 0, Math.PI * 2);
         ctx.stroke();
+      }
+      if (key === 'herd') {
+        // A rancher walking a herd: cows (density sprites) trailing behind the rancher.
+        const head = f.data[k + MS.CARGO + CARGO_KEYS.indexOf('livestock')];
+        const cows = Math.min(8, Math.ceil(head / COWS_PER_SPRITE));
+        const dir = left ? 1 : -1;
+        for (let c = 0; c < cows; c++) {
+          const cp = this.props.cows[(id + c) % this.props.cows.length][left ? 1 : 0];
+          const cx2 = x + dir * (6 + (c % 3) * 6) * boost, cy2 = y + ((c / 3) | 0) * 3 * boost - 2 * boost;
+          ctx.drawImage(cp.sprite, Math.round(cx2 - cp.ax * boost), Math.round(cy2 - cp.ay * boost), cp.sprite.width * boost, cp.sprite.height * boost);
+        }
+        const r = this.props.people[id % this.props.people.length];
+        ctx.drawImage(r.sprite, Math.round(x - r.ax * boost), Math.round(y - r.ay * boost), r.sprite.width * boost, r.sprite.height * boost);
+        continue;
       }
       if (key === 'trader' || key === 'cart' || key === 'person') {
         const prop = key === 'trader' ? this.props.traders[id % this.props.traders.length]
