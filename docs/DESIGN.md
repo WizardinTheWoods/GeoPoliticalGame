@@ -522,6 +522,8 @@ hexes)**, profile, then scale up.
 | Zoom | Wheel ≈ 30% per notch, or type a whole-number level 1–100. |
 | Look | Hexes are the rules grid, not the picture: ground is baked per pixel with organic borders, hill shading from the altitude map, 3/4-view props with shadows (Valdrin / RollerCoaster Tycoon feel, our own art). Grid shown on demand. |
 | Magic | No global magic setting and no magic biomes. Magic lives in sub-game layers (e.g. mountain interiors). |
+| Sawmills | Two kinds. Water sawmill: beside a river, 5 logs per worker a minute, 90% become timber. Animal sawmill: anywhere, needs 2 draft animals from nearby herds, 2 logs per worker a minute, 50% become timber. |
+| Livestock | A resource: the cattle head count. Herds breed on pastures; butchers turn cattle into food (12 each). |
 | Race homelands | Ordinary terrain: elves in large forests, orcs in savanna and swamps, dwarves in mountains and hills, humans anywhere. Used for civ spawn locations. |
 | Order of work | **Core systems before politics.** Political capital and stability come after the core loop. |
 

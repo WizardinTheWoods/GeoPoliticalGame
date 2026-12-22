@@ -55,7 +55,9 @@ export function buildGallery(root: HTMLElement, atlas: Atlas, props: PropAtlas) 
   });
   props.windmill.forEach((w, k) => propCell(bld, w, `Windmill · v${k}`, 5));
   for (const v of [0, 1, 2, 5, 6, 11]) propCell(bld, props.rowHouse[v], `Row house · v${v}`, 6);
-  props.sawmill.forEach((p2, k) => propCell(bld, p2, `Sawmill · v${k}`, 5));
+  props.sawmill.forEach((p2, k) => propCell(bld, p2, `Water sawmill · v${k} (wheel turns live)`, 5));
+  props.animalSawmill.forEach((p2, k) => propCell(bld, p2, `Animal sawmill · v${k} (ox walks the gin live)`, 5));
+  props.butcher.forEach((p2, k) => propCell(bld, p2, `Butcher · v${k}`, 5));
   props.woodcutter.forEach((p2, k) => propCell(bld, p2, `Woodcutter camp · v${k}`, 5));
   const sails = section('Windmill sail frames (animated live)');
   props.sails.forEach((f, k) => { const c = document.createElement('canvas'); c.width = f.width * 4; c.height = f.height * 4; const x = c.getContext('2d')!; x.imageSmoothingEnabled = false; x.drawImage(f, 0, 0, c.width, c.height); cell(sails, c, `frame ${k}`); });

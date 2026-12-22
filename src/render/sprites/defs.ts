@@ -234,7 +234,12 @@ export const TREES: readonly SpriteDef[] = [
 // ---- Resource icons (top bar + deposit markers) ---------------------------------
 const INGOT = ['...kkkk...', '..kLLLLk..', '.kLLLLLLk.', 'kMMMMMMMMk', 'kMMMMMMMDk', 'kDDDDDDDDk', '.kkkkkkkk.'];
 
-export const ICONS: Readonly<Record<'wood' | 'gold' | 'copper' | 'iron' | 'food', SpriteDef>> = {
+export const ICONS: Readonly<Record<'wood' | 'gold' | 'copper' | 'iron' | 'food' | 'livestock', SpriteDef>> = {
+  livestock: {
+    key: 'livestock', label: 'Livestock',
+    rows: ['k........k', 'hk.kkkk.kh', '.kwwwwwwk.', '.kwkwwkwk.', '.kwwwwwwk.', '..kwppwk..', '..kppppk..', '...kkkk...'],
+    palette: { k: OUTLINE, h: '#e8e0cc', w: '#e8e2d6', p: '#d8a8a0' },
+  },
   wood: {
     key: 'wood', label: 'Wood',
     rows: ['.kkkkkkkk.', 'kTTtTTTkRk', 'kTTTTtTkrk', 'kTtTTTTkRk', '.kkkkkkkk.'],

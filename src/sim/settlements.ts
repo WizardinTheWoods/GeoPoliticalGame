@@ -172,7 +172,8 @@ export function generateSettlements(world: World, seed: number): void {
       if (mill) {
         landUse[mill.i] = LAND_USE.INDUSTRY;
         s.hexes.push(mill.i);
-        add(BUILDING.SAWMILL, mill.i, 0, 7, id);
+        // Beside a river: a water-powered sawmill. Otherwise oxen turn the saw.
+        add(riverNear(mill.i) ? BUILDING.SAWMILL : BUILDING.ANIMAL_SAWMILL, mill.i, 0, 7, id);
       }
     }
 
@@ -183,6 +184,17 @@ export function generateSettlements(world: World, seed: number): void {
       landUse[i] = LAND_USE.PASTURE;
       world.cattle[i] = 3 + Math.floor(h(i, 8) * 4);
       s.fields.push(i);
+    }
+
+    // A butcher's shop near the centre of villages and towns that keep cattle.
+    if (tier >= 1 && pastures.length) {
+      const shop = ring.find((r) => r.d >= 1 && r.d <= 2 && landUse[r.i] === LAND_USE.NONE);
+      if (shop) {
+        landUse[shop.i] = LAND_USE.HOUSING;
+        s.hexes.push(shop.i);
+        add(BUILDING.BUTCHER, shop.i, 1, 8, id);
+        add(BUILDING.HOUSE_SMALL, shop.i, 4, 9, id);
+      }
     }
 
     for (const i of [...s.hexes, ...s.fields]) forest[i] = 0;

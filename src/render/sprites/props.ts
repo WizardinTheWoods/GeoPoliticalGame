@@ -353,27 +353,115 @@ export function rowHouse(variant: number): Prop {
   return makeProp(p.canvas(), Math.floor(x0 + W / 2), h - 2);
 }
 
-/** Sawmill: a long plank shed with an open front, a big saw blade, and a pile of logs. */
+/**
+ * Water sawmill: a steep-gabled plank mill house with an open saw bay (frame saw and log), a
+ * wooden flume on posts carrying water to the wheel. The wheel itself is drawn live
+ * (waterWheelFrames) at WATER_WHEEL_OFFSET from the anchor.
+ */
+export const WATER_WHEEL_OFFSET: readonly [number, number] = [9, -7];
 export function sawmill(variant: number): Prop {
-  const w = 24, h = 18;
+  const w = 32, h = 24;
   const p = new Pix(w, h);
-  const roof = ROOFS[2];
-  for (let r = 0; r < 5; r++) for (let x = 1; x <= 17; x++) p.set(x, 3 + r, roof[r === 0 ? 3 : r % 2 ? 2 : 1]);
-  for (let r = 0; r < 5; r++) for (let x = 18; x <= 20; x++) p.set(x, 3 + r, roof[0]);
-  // Plank walls with an open bay.
-  for (let y = 8; y <= 14; y++) for (let x = 2; x <= 16; x++) p.set(x, y, x % 2 ? WALLS[2].wall : WALLS[2].shade);
-  for (let y = 8; y <= 14; y++) for (let x = 17; x <= 19; x++) p.set(x, y, WALLS[2].shade);
-  p.rect(6, 10, 7, 5, '#1e1812'); // open bay
-  // Saw blade.
-  for (let a = 0; a < 20; a++) p.set(9 + Math.cos((a / 20) * Math.PI * 2) * 2.2, 12 + Math.sin((a / 20) * Math.PI * 2) * 2.2, '#a8acb0');
-  p.set(9, 12, '#6a6e72');
-  // Log pile beside the shed: stacked log ends.
-  const logEnd = rgb('#c8a46a'), bark = rgb('#5a3e24');
-  for (const [lx, ly] of [[19, 15], [21, 15], [20, 13], [22, 13], [21, 11]]) { p.set(lx, ly, logEnd); p.set(lx + 1, ly, bark); p.set(lx, ly + 1, bark); }
-  if (variant & 1) p.rect(3, 15, 4, 1, '#7a5a36'); // a plank on the ground
-  weather(p, 0, 0, w, h, 501 + variant);
+  const roof = ROOFS[2], walls = WALLS[2];
+  // Gable roof facing the viewer, receding to the right.
+  const cx = 8.5;
+  for (let r = 0; r < 8; r++) {
+    const hw = ((r + 1) / 8) * 9;
+    const xl = Math.round(cx - hw), xr = Math.round(cx + hw);
+    for (let x = xl; x <= xr; x++) p.set(x, 2 + r, x <= xl + 1 || x >= xr - 1 ? roof[x < cx ? 3 : 1] : walls.wall);
+    for (let x = xr + 1; x <= 20; x++) p.set(x, 2 + r, roof[r % 2 ? 1 : 0]);
+  }
+  p.set(Math.round(cx), 6, WINDOW_DARK);
+  // Plank walls, stone footing, open saw bay with a frame saw and a log on the carriage.
+  for (let y = 10; y <= 19; y++) for (let x = 0; x <= 17; x++) p.set(x, y, x % 2 ? walls.wall : walls.shade);
+  for (let y = 10; y <= 19; y++) for (let x = 18; x <= 20; x++) p.set(x, y, walls.shade);
+  for (let x = 0; x <= 20; x++) p.set(x, 20, STONE);
+  p.rect(4, 13, 9, 7, '#1c1610');
+  p.rect(7, 13, 1, 7, '#7a5a36'); p.rect(10, 13, 1, 7, '#7a5a36'); p.rect(7, 13, 4, 1, '#7a5a36');
+  p.line(8, 14, 9, 19, '#b8bcc0');
+  p.rect(4, 18, 9, 1, '#c8a46a'); p.set(4, 18, '#e0c08a');
+  // Flume: a plank trough on posts, sloping down to the wheel.
+  p.line(31, 4, 22, 9, '#6e5032'); p.line(31, 5, 22, 10, '#4a3622');
+  p.set(29, 4, '#6fb6d6'); p.set(26, 6, '#6fb6d6'); p.set(24, 7, '#6fb6d6');
+  p.line(30, 6, 30, 20, '#4a3622'); p.line(26, 8, 26, 20, '#4a3622');
+  // Tail race under the wheel.
+  for (let x = 20; x <= 30; x++) { p.set(x, 21, '#4f9fc4'); if (x % 3 === 0) p.set(x, 21, '#a8d8ec'); }
+  if (variant & 1) { p.set(1, 21, '#c8a46a'); p.set(2, 21, '#5a3e24'); p.set(1, 22, '#5a3e24'); }
+  weather(p, 0, 0, 21, h, 501 + variant);
   p.outline('#1a120c', 210);
-  return makeProp(p.canvas(), 11, h - 2);
+  return makeProp(p.canvas(), 10, 21);
+}
+
+/** Eight rotation frames of a paddle water wheel (radius 6), centred on the axle. */
+export function waterWheelFrames(): Canvas[] {
+  const frames: Canvas[] = [];
+  const R = 6.5, size = 17, c = 8;
+  for (let f = 0; f < 8; f++) {
+    const p = new Pix(size, size);
+    for (let a = 0; a < 48; a++) {
+      const t = (a / 48) * Math.PI * 2;
+      p.set(c + Math.cos(t) * R, c + Math.sin(t) * R, '#4a3622');
+    }
+    for (let k = 0; k < 8; k++) {
+      const t = (f / 8) * (Math.PI / 4) + (k * Math.PI) / 4;
+      p.line(c, c, c + Math.cos(t) * R, c + Math.sin(t) * R, '#7a5a36');
+      // Paddle at the rim.
+      p.set(c + Math.cos(t) * (R + 1), c + Math.sin(t) * (R + 1), '#6e5032');
+    }
+    p.set(c, c, '#2a1e14');
+    frames.push(p.canvas());
+  }
+  return frames;
+}
+
+/**
+ * Animal sawmill: an open-sided thatched shed over a frame saw, beside a horse gin (a central
+ * post on a trodden ring). The ox and the sweep arm are drawn live, circling at GIN_OFFSET.
+ */
+export const GIN_OFFSET: readonly [number, number] = [11, -3];
+export function animalSawmill(variant: number): Prop {
+  const w = 30, h = 19;
+  const p = new Pix(w, h);
+  const roof = ROOFS[0];
+  for (let r = 0; r < 4; r++) for (let x = 0; x <= 15; x++) p.set(x, 2 + r, roof[r === 0 ? 3 : r % 2 ? 2 : 1]);
+  for (let r = 0; r < 4; r++) p.set(16, 2 + r, roof[0]);
+  for (const x of [1, 8, 15]) for (let y = 6; y <= 14; y++) p.set(x, y, '#4a3622');
+  p.rect(3, 11, 10, 1, '#c8a46a'); p.set(3, 11, '#e0c08a'); // log on the trestle
+  p.rect(6, 7, 1, 5, '#7a5a36'); p.rect(9, 7, 1, 5, '#7a5a36'); p.rect(6, 7, 4, 1, '#7a5a36');
+  p.line(7, 8, 8, 12, '#b8bcc0');
+  for (const x of [3, 12]) { p.set(x, 13, '#5a3e24'); p.set(x, 14, '#5a3e24'); }
+  // Horse gin: a trodden ring and the central post (ox and arm are live).
+  const gx = 10 + GIN_OFFSET[0], gy = 16 + GIN_OFFSET[1];
+  for (let a = 0; a < 40; a++) {
+    const t = (a / 40) * Math.PI * 2;
+    p.set(gx + Math.cos(t) * 6.5, gy + Math.sin(t) * 2.6, '#6e5236');
+  }
+  p.rect(gx, gy - 6, 1, 6, '#4a3622'); p.set(gx, gy - 7, '#2a1e14');
+  // Sawdust heap.
+  if (variant & 1) { p.set(2, 16, '#d8c090'); p.set(3, 16, '#c8b080'); }
+  p.outline('#1a120c', 190);
+  return makeProp(p.canvas(), 10, 16);
+}
+
+/** Butcher's shop: a timber shopfront with an awning, a hanging side of meat and a sign. */
+export function butcherShop(variant: number): Prop {
+  const w = 16, h = 17;
+  const p = new Pix(w, h);
+  const roof = ROOFS[1 + (variant % 2)], walls = WALLS[0];
+  for (let r = 0; r < 5; r++) for (let x = 1; x <= 13; x++) p.set(x, 2 + r, roof[r === 0 ? 3 : r % 2 ? 2 : 1]);
+  for (let y = 7; y <= 14; y++) for (let x = 2; x <= 12; x++) p.set(x, y, walls.wall);
+  for (let y = 7; y <= 14; y++) p.set(13, y, walls.shade);
+  for (let x = 2; x <= 12; x++) p.set(x, 7, walls.timber);
+  for (const x of [2, 12]) for (let y = 7; y <= 14; y++) p.set(x, y, walls.timber);
+  // Awning (red and white) over the open counter.
+  for (let x = 2; x <= 12; x++) p.set(x, 9, x % 2 ? '#a83a2e' : '#e6dcc8');
+  p.rect(3, 10, 8, 3, '#1e1610');
+  p.rect(5, 10, 2, 3, '#b0453a'); p.set(5, 10, '#e8d8c8'); // hanging meat
+  p.rect(3, 13, 8, 1, '#7a5a36'); // counter
+  // Sign on a bracket.
+  p.line(13, 8, 15, 8, '#3a2616'); p.rect(14, 9, 2, 2, '#c8a46a');
+  p.outline('#1a120c', 200);
+  return makeProp(p.canvas(), 7, 15);
 }
 
 /** Woodcutter camp: a small log cabin, a chopping block with an axe, and stacked logs. */
@@ -535,6 +623,9 @@ export interface PropAtlas {
   house: Prop[][];
   rowHouse: Prop[];
   sawmill: Prop[];
+  animalSawmill: Prop[];
+  butcher: Prop[];
+  waterWheel: Canvas[];
   woodcutter: Prop[];
   cows: [Prop, Prop][];
   raft: [Canvas, Canvas];
@@ -578,6 +669,9 @@ export function buildPropAtlas(): PropAtlas {
     house: [0, 1, 2].map((s) => range(16).map((v) => house(s as 0 | 1 | 2, v))),
     rowHouse: range(16).map((v) => rowHouse(v)),
     sawmill: range(2).map((v) => sawmill(v)),
+    animalSawmill: range(2).map((v) => animalSawmill(v)),
+    butcher: range(2).map((v) => butcherShop(v)),
+    waterWheel: waterWheelFrames(),
     woodcutter: range(2).map((v) => woodcutterCamp(v)),
     cows: range(2).map((v) => { const c = cow(v); return [c, mirrored(c)]; }),
     raft: (() => { const r = logRaftSprite(); const f = newCanvas(r.width, r.height); const x = ctx2d(f); x.translate(r.width, 0); x.scale(-1, 1); x.drawImage(r, 0, 0); return [r, f]; })(),
