@@ -3,6 +3,7 @@ import { Camera } from './render/camera';
 import { HEX_H, HEX_W, hexX, hexY, pixelToHex } from './render/hexgeom';
 import { MapRenderer, type MoverFrame } from './render/renderer';
 import { buildAtlas } from './render/sprites/tiles';
+import { buildPropAtlas } from './render/sprites/props';
 import { WorldView } from './render/worldView';
 import { MOVER_KEYS, MOVER_TYPES } from './sim/movers';
 import type { FromWorker, ToWorker } from './sim/protocol';
@@ -31,7 +32,8 @@ const status = document.getElementById('status')!;
 const perf = document.getElementById('perf')!;
 
 const atlas = buildAtlas();
-buildGallery(galleryEl.querySelector('.gallery-body') as HTMLElement, atlas);
+const propAtlas = buildPropAtlas();
+buildGallery(galleryEl.querySelector('.gallery-body') as HTMLElement, atlas, propAtlas);
 galleryEl.querySelector('.close')!.addEventListener('click', () => galleryEl.classList.add('hidden'));
 
 const cam = new Camera();
@@ -41,6 +43,7 @@ let movers: MoverFrame | null = null;
 let tool: Tool = 'inspect';
 let link: SimLink | null = null;
 let lastTick: Extract<FromWorker, { type: 'tick' }> | null = null;
+let gridOn = false;
 const send = (m: ToWorker) => link?.send(m);
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -52,7 +55,7 @@ function showToast(text: string) {
 }
 
 const topbar = new TopBar(document.getElementById('topbar')!, {
-  onTool: (t) => { tool = t; canvas.style.cursor = t === 'canal' ? 'crosshair' : 'default'; },
+  onTool: (t) => { tool = t; canvas.style.cursor = t === 'canal' ? 'crosshair' : 'default'; if (renderer) renderer.showGrid = gridOn || t === 'canal'; },
   onFertility: (on) => renderer?.setFertilityOverlay(on),
   onGallery: () => galleryEl.classList.toggle('hidden'),
   onZoomLevel: (level) => cam.setLevelAt(canvas.clientWidth / 2, canvas.clientHeight / 2, level),
@@ -64,16 +67,12 @@ function onSimMessage(m: FromWorker) {
   switch (m.type) {
     case 'world': {
       view = new WorldView(m);
-      renderer = new MapRenderer(view, atlas);
+      renderer = new MapRenderer(view, atlas, propAtlas);
+      renderer.showGrid = gridOn || tool === 'canal';
       if (topbar.fertility) renderer.setFertilityOverlay(true);
-      // Start zoomed in on a river hex near the centre if there is one, so the art is visible.
-      let target = Math.floor(view.h / 2) * view.w + Math.floor(view.w / 2);
-      let best = Infinity;
-      for (let i = 0; i < view.n; i++) {
-        if (view.terrain[i] !== T.RIVER) continue;
-        const dc = (i % view.w) - view.w / 2, dr = ((i / view.w) | 0) - view.h / 2;
-        if (dc * dc + dr * dr < best) { best = dc * dc + dr * dr; target = i; }
-      }
+      // Open on the first town (settlements are ordered best site first), else near the centre.
+      const town = view.settlements.find((st) => st.tier === 2) ?? view.settlements[0];
+      const target = town ? town.center : Math.floor(view.h / 2) * view.w + Math.floor(view.w / 2);
       const c = target % view.w, r = (target / view.w) | 0;
       cam.zoom = 2;
       cam.centerOn(hexX(c, r) + HEX_W / 2, hexY(r) + HEX_H / 2, canvas.clientWidth, canvas.clientHeight);
@@ -184,6 +183,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'c') topbar.setTool('canal');
   else if (k === 'escape') topbar.setTool('inspect');
   else if (k === 'g') galleryEl.classList.toggle('hidden');
+  else if (k === 'h') { gridOn = !gridOn; if (renderer) renderer.showGrid = gridOn || tool === 'canal'; }
   else if (k === ' ') { e.preventDefault(); topbar.setSpeed(topbar.speed === 0 ? 1 : 0); }
   else if (k >= '0' && k <= '3') topbar.setSpeed(SPEEDS[Number(k)]);
   else if (k === '=' || k === '+') cam.setLevelAt(canvas.clientWidth / 2, canvas.clientHeight / 2, Math.min(100, cam.level + 5));
@@ -220,7 +220,7 @@ function frame(now: number) {
     const clock = lastTick
       ? `tick ${lastTick.tick} @ ${lastTick.tickMs} ms · ${lastTick.speed ? `${lastTick.speed}×` : 'paused'} · sim ${lastTick.stepMs.toFixed(3)} ms/tick`
       : 'starting sim…';
-    perf.textContent = `${fps.toFixed(0)} fps · draw ${(performance.now() - t0).toFixed(1)} ms · ${lf.overview ? 'overview' : `${lf.chunksDrawn} chunks`} · ${clock}`;
+    perf.textContent = `${fps.toFixed(0)} fps · draw ${(performance.now() - t0).toFixed(1)} ms · ${lf.overview ? 'overview' : `${lf.chunksDrawn} chunks (last bake ${lf.bakeMs.toFixed(0)} ms)`} · ${clock}`;
   }
   requestAnimationFrame(frame);
 }

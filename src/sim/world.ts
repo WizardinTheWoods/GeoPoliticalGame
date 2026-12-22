@@ -1,5 +1,6 @@
 import { buildNeighbors } from './hex';
 import { BIOMES, T, TERRAIN, isFresh, isLand, type WaterKind } from './terrain';
+import type { Building, Road, Settlement } from './settlements';
 
 /**
  * Tier-0 "field" state: one entry per hex, stored as typed arrays (struct-of-arrays).
@@ -17,6 +18,8 @@ export class World {
   /** Mean temperature in °C, from latitude and altitude. */
   readonly temperature: Float32Array;
   readonly elevation: Float32Array;
+  /** Persistent elevation map, 0 at sea level to 1 at the highest peaks (percentile-curved). */
+  readonly altitude: Float32Array;
   readonly moisture: Float32Array;
   readonly fertility: Float32Array;
   /** Forest cover density 0..3, drawn as a tree overlay (not entities). */
@@ -24,7 +27,14 @@ export class World {
   readonly deposit: Uint8Array;
   /** Canal channels: bit d set = this canal hex is linked toward direction d. Canals form paths, not lattices. */
   readonly canalLinks: Uint8Array;
+  /** 1 where a road runs through the hex (land movers go twice as fast). */
+  readonly road: Uint8Array;
+  /** What a settlement uses the hex for (LAND_USE.*). */
+  readonly landUse: Uint8Array;
   readonly nbr: Int32Array;
+  settlements: Settlement[] = [];
+  buildings: Building[] = [];
+  roads: Road[] = [];
 
   constructor(readonly w: number, readonly h: number) {
     const n = (this.n = w * h);
@@ -33,11 +43,14 @@ export class World {
     this.biome = new Uint8Array(n);
     this.temperature = new Float32Array(n);
     this.elevation = new Float32Array(n);
+    this.altitude = new Float32Array(n);
     this.moisture = new Float32Array(n);
     this.fertility = new Float32Array(n);
     this.forest = new Uint8Array(n);
     this.deposit = new Uint8Array(n);
     this.canalLinks = new Uint8Array(n);
+    this.road = new Uint8Array(n);
+    this.landUse = new Uint8Array(n);
     this.nbr = buildNeighbors(w, h);
   }
 

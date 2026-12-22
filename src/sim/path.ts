@@ -42,10 +42,13 @@ export class PathFinder {
 
   /**
    * Returns the hex indices from start to goal inclusive, or null if unreachable.
-   * `cost(i)` is the cost of entering hex i (>= 1 keeps the heuristic admissible).
+   * `cost(i)` is the cost of entering hex i; pass `minCost` if any hex can cost less than 1.
    */
   find(start: number, goal: number, passable: (i: number) => boolean, cost: (i: number) => number = () => 1,
-    canStep: (i: number, d: number, j: number) => boolean = () => true): number[] | null {
+    canStep: (i: number, d: number, j: number) => boolean = () => true,
+    /** The cheapest possible cost of entering a hex; scales the heuristic so it stays admissible. */
+    minCost = 1): number[] | null {
+    const hs = minCost;
     const { g, came, seen, closed, heapIdx, heapF } = this;
     const nbr = this.world.nbr;
     const s = ++this.stamp;
@@ -76,7 +79,7 @@ export class PathFinder {
     };
 
     g[start] = 0; seen[start] = s; came[start] = -1;
-    push(start, this.h(start, goal));
+    push(start, this.h(start, goal) * hs);
     let expanded = 0;
     while (size > 0) {
       const i = pop();
@@ -95,7 +98,7 @@ export class PathFinder {
         const ng = g[i] + cost(j);
         if (seen[j] !== s || ng < g[j]) {
           seen[j] = s; g[j] = ng; came[j] = i;
-          if (size < heapIdx.length) push(j, ng + this.h(j, goal));
+          if (size < heapIdx.length) push(j, ng + this.h(j, goal) * hs);
         }
       }
     }

@@ -1,5 +1,6 @@
 import { fbm } from './noise';
-import { mulberry32, hash2 } from './rng';
+import { hash2, stream } from './rng';
+import { generateSettlements } from './settlements';
 import { B, BIOMES, DEPOSIT, T, biomeFor } from './terrain';
 import { World } from './world';
 
@@ -33,7 +34,6 @@ export interface MapGenOptions {
 export function generateWorld(seed: number, w: number, h: number, opts: MapGenOptions = {}): World {
   const world = new World(w, h);
   const { terrain, ground, biome, temperature, elevation, moisture, forest, deposit, nbr, n } = world;
-  const rng = mulberry32(seed);
   const oceanFraction = opts.oceanFraction ?? 0.42;
   const latTop = opts.latitudeTop ?? 62, latBottom = opts.latitudeBottom ?? 8;
   const H = h * SQRT3_2;
@@ -92,11 +92,12 @@ export function generateWorld(seed: number, w: number, h: number, opts: MapGenOp
   for (let i = 0; i < n; i++) moisture[i] = Math.max(0, Math.min(1, (moisture[i] - m05) / (m95 - m05)));
 
   // 3. Lakes: small low-lying blobs in wet flat land, away from the coast.
+  const lakeRng = stream(seed, 'lakes');
   const lakeCount = Math.max(2, Math.round(n / 2500));
   for (let k = 0, tries = 0; k < lakeCount && tries < lakeCount * 40; tries++) {
-    const s = Math.floor(rng() * n);
+    const s = Math.floor(lakeRng() * n);
     if (terrain[s] !== T.FLAT || moisture[s] < 0.6 || touches(s, T.OCEAN)) continue;
-    const size = 3 + Math.floor(rng() * 8);
+    const size = 3 + Math.floor(lakeRng() * 8);
     const lake = [s];
     terrain[s] = T.LAKE;
     while (lake.length < size) {
@@ -117,9 +118,10 @@ export function generateWorld(seed: number, w: number, h: number, opts: MapGenOp
 
   // 4. Rivers: walk downhill from highlands until reaching ocean, a lake, or another river.
   //    A walk that gets stuck in a pit ends in a new lake.
+  const riverRng = stream(seed, 'rivers');
   const riverAttempts = Math.round(n / 300);
   for (let a = 0; a < riverAttempts; a++) {
-    const src = Math.floor(rng() * n);
+    const src = Math.floor(riverRng() * n);
     const ts = terrain[src];
     if ((ts !== T.MOUNTAIN && ts !== T.HILLS) || touches(src, T.RIVER)) continue;
     const path = [src];
@@ -132,7 +134,7 @@ export function generateWorld(seed: number, w: number, h: number, opts: MapGenOp
         if (j < 0 || inPath.has(j)) continue;
         const tj = terrain[j];
         if (tj === T.OCEAN || tj === T.LAKE || tj === T.RIVER) { reachedWater = true; break; }
-        const ej = elevation[j] + rng() * 0.004;
+        const ej = elevation[j] + riverRng() * 0.004;
         if (ej < bestE) { bestE = ej; best = j; }
       }
       if (reachedWater) { ok = true; break; }
@@ -196,7 +198,14 @@ export function generateWorld(seed: number, w: number, h: number, opts: MapGenOp
     else if (t === T.FLAT) deposit[i] = r < 0.005 ? DEPOSIT.IRON : 0;
   }
 
-  // 8. Derived fields.
-  for (let i = 0; i < n; i++) world.computeFertility(i);
+  // 8. Derived fields. Altitude is kept: it is the persistent elevation map (hill shading now;
+  //    mountain rendering, passes and drainage later).
+  for (let i = 0; i < n; i++) {
+    world.altitude[i] = terrain[i] === T.OCEAN ? 0 : altitude(i);
+    world.computeFertility(i);
+  }
+
+  // 9. Settlements, fields and roads (placed from the finished landscape).
+  generateSettlements(world, seed);
   return world;
 }

@@ -18,9 +18,14 @@ commit. Diagrams use Mermaid, which GitHub renders.
    through shared indexes (per-hex lookups, queues), never by calling each other.
 3. **The sim is pure.** `src/sim/**` never touches the DOM, wall-clock time or `Math.random`.
    Same seed + same tick length + same commands at the same ticks = same game.
+   Each generation stage draws from its own **named seed stream** (`stream(seed, 'rivers')`), and
+   per-item placement hashes `(seed, stage, hex, k)`, so changing one stage never reshuffles another.
+   Cosmetic placement (tree positions, sprite variants) uses its own salt, so art changes never
+   change gameplay.
 4. **The UI asks; the sim decides.** The main thread changes the world only by sending a
    `Command`. AI factions will use the same API.
-5. **Generate once, look up forever.** Climate, biome, landform, deposits and forest are computed
+5. **Generate once, look up forever.** Climate, biome, landform, deposits, forest, settlements and
+   the altitude map are computed
    at world generation and stored as typed arrays. Rich world data costs memory, not CPU per tick.
 6. **Rules are tables.** Fertility, movement cost, what can be collected, capacities and colours
    are rows in `terrain.ts` / `movers.ts`. New content should mean a new row, not new code.
@@ -77,7 +82,8 @@ flowchart LR
 | `sim/worker.ts` | Five lines: binds `SimHost` to the worker's `postMessage` | — | `sim/host` |
 | `sim/sim.ts` | `Simulation`: `step()` (the systems), `apply(cmd)`, snapshots, reachability cache | movers, stockpile, tick count, RNG | everything in `sim/` |
 | `sim/world.ts` | `World`: per-hex typed arrays; fertility rule; canal step rule (`waterStepOk`); `labelComponents` | all hex fields | `hex`, `terrain` |
-| `sim/mapgen.ts` | One-time world generation (elevation → landform → water → climate → biome → forest → deposits → fertility) | — (fills a `World`) | `noise`, `rng`, `terrain`, `world` |
+| `sim/mapgen.ts` | One-time world generation (elevation → landform → water → climate → biome → forest → deposits → fertility + altitude map → settlements). Each stage draws from its own named seed stream. | — (fills a `World`) | `noise`, `rng`, `terrain`, `world`, `settlements` |
+| `sim/settlements.ts` | One-time settlement placement: site scoring, towns/villages/hamlets, building slots, fields, windmills, roads between settlements | — (fills `World` lists and `road`/`landUse`) | `hex`, `movers`, `path`, `rng`, `terrain` |
 | `sim/terrain.ts` | **Tables**: landforms, water kinds, biomes (with the Azgaar matrix), deposits, `collectable()` | — | `resources` (types) |
 | `sim/movers.ts` | `MoverType` (Land/Boat) with `canEnter` / `enterCost` / `canStep` rules, `Mover` records, `MOVER_TYPES` table | per-mover data | `terrain`, `resources` |
 | `sim/path.ts` | A* with preallocated scratch memory, no garbage per search | scratch buffers | `hex` |
@@ -86,11 +92,14 @@ flowchart LR
 | `sim/resources.ts` | Resource keys, CU, starting stockpile | — | — |
 | **render** | | | `sim/*` read-only tables and types |
 | `render/worldView.ts` | Main-thread copy of hex fields, updated by `hexes` messages | mirror | `sim/hex`, `sim/protocol` |
-| `render/renderer.ts` | Chunk cache (LRU), overview image, terrain layer composition, movers, hover | chunk bitmaps | `render/*`, `sim` tables |
+| `render/renderer.ts` | Chunk cache (256×256 world px, LRU), bake orchestration, overview image, live layer (movers, windmill sails, grid, hover) | chunk bitmaps | `render/*`, `sim` tables |
+| `render/ground.ts` | Per-pixel ground baker: warped hex lookup, materials, beaches/foam, fields, cobbles, roads, hill shading; `GroundContext` (ocean distance, road segments, 2-ring neighbourhoods) | ground context | `hexgeom`, `sim` tables |
+| `render/scatter.ts` | Deterministic props per hex (trees, bushes, boulders, ore, buildings) and back-to-front drawing with shadows | — | `ground`, `sprites/props` |
+| `render/sprites/props.ts` | Procedural 3/4-view props built once: trees, rocks, houses (3 sizes × 16 variants), windmill + sail frames, people, ox carts, silhouette shadows | prop atlas | `pixel` |
 | `render/hexgeom.ts` | Tile pixel geometry (28×32, rows 24 px), exact hex mask, pixel→hex | — | — |
 | `render/camera.ts` | Pan, zoom, zoom level 1–100 ↔ zoom factor | x, y, zoom | — |
 | `render/sprites/defs.ts` | Pixel-art sprites as text + palettes (peoples, movers, trees, icons) | — | — |
-| `render/sprites/tiles.ts` | Builds the **atlas** once at startup: biome tiles, hills overlay, mountains, water, 64 canal shapes, tints | atlas | `defs`, `pixel`, `sim/terrain` |
+| `render/sprites/tiles.ts` | Builds the tile **atlas** once at startup: 64 canal shapes, hover outline, grid outline, boat sprites (older hex tiles kept for the gallery) | atlas | `defs`, `pixel`, `sim/terrain` |
 | `render/sprites/pixel.ts` | Text sprite → canvas, flips, colour parse | — | — |
 | **ui** | | | `render/*`, `sim` tables |
 | `ui/topbar.ts` | Resource bar, speed, zoom box, tools | button state | |
@@ -109,7 +118,8 @@ Breaking this direction is how a codebase rots, so treat it as a lint rule.
 
 | State | Lives in | Written by | Changes |
 |---|---|---|---|
-| Hex fields: terrain, ground, biome, temperature, elevation, moisture, fertility, forest, deposit | `World` (typed arrays, about 45 B/hex including the neighbour table) | `mapgen` once; commands (e.g. canal) afterwards | on generation / on command |
+| Hex fields: terrain, ground, biome, temperature, elevation, **altitude**, moisture, fertility, forest, deposit, canalLinks, road, landUse | `World` (typed arrays, about 55 B/hex including the neighbour table) | `mapgen` once; commands (e.g. canal) afterwards | on generation / on command |
+| Settlements, buildings, roads | `World.settlements` / `buildings` / `roads` (plain lists) | `settlements.ts` once | on generation (later: construction commands) |
 | Reachability per mover type | `Simulation.reach` cache | rebuilt lazily when `mapVersion` changes | on command |
 | Canal dig order | `Simulation.canalSeq` (sparse map) | `digCanal` | on command |
 | Movers (position, path, progress, health, cargo) | `Simulation.movers` | movement system | every tick |
@@ -117,7 +127,7 @@ Breaking this direction is how a codebase rots, so treat it as a lint rule.
 | Clock (speed, accumulator) | `SimHost` | `clock` messages, pump | every wake-up |
 | Hex mirror | `WorldView` | `world` / `hexes` messages | on generation / on command |
 | Mover snapshot | `main.ts` (`movers`, `lastTick`) | `tick` messages | ~60 times a second |
-| Chunk bitmaps, overview image | `MapRenderer` | renderer, after `markDirty` | lazily |
+| Chunk bitmaps, overview image, ground context | `MapRenderer` | renderer, after `markDirty` | lazily |
 | Camera | `Camera` | input | per input event |
 | Tool, overlay toggles, hover | `TopBar` / `main.ts` / `MapRenderer.hover` | input | per input event |
 
@@ -189,14 +199,30 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
   [*] --> Missing
-  Missing --> Built: visible and the frame's build budget (6) not used up
+  Missing --> Built: visible and the frame's bake budget (2) not used up, nearest the screen centre first
   Missing --> Missing: over budget, so the overview image fills the gap this frame
-  Built --> Missing: markDirty(hex in chunk) or overlay toggled
-  Built --> Missing: LRU eviction (more than 120 cached)
+  Built --> Missing: markDirty(a hex or its props reach the chunk) or overlay toggled
+  Built --> Missing: LRU eviction (more than 140 cached)
 ```
 
 Chunks (and the overview) are drawn through **one shared world→screen transform**. Rounding
 each chunk's rectangle separately leaves 1-pixel seams at non-integer zoom.
+
+**What a bake does** (all deterministic from the seed, so overlapping chunks agree pixel for pixel):
+
+```
+1. ground   per pixel: warped hex lookup (noise ±11 px + 1 px jitter) → material
+            (biome tones + patches, rock/snow by altitude, fields, cobbles, ocean depth,
+            fresh water) → beach/foam from a pixel buffer → roads → hill shading
+            (altitude blended over 2 hex rings, sun from the upper left)
+2. canals   per-hex channel sprites
+3. props    every prop whose hex is within reach of the chunk, sorted by ground y;
+            all shadows first (silhouette sheared down-right, 28% black), then sprites
+```
+
+Cost: about 15–30 ms per 256×256 chunk (measured in headless Chromium without a GPU).
+Frames stay a few dozen image copies (0.1–0.3 ms). The hex grid is hidden by default: **H**
+toggles it, and the canal tool shows it.
 
 ### 5.5 View level of detail
 
@@ -286,6 +312,9 @@ tick++
 | `forest` | u8 0..3 | Cover density; drawn as trees; cleared by canals |
 | `deposit` | u8 | copper / iron / gold |
 | `canalLinks` | u8 bitmask | Canal channel directions. Each new canal links to one parent (the most recent adjacent canal, else the river or lake), so canals form paths. Boats must follow links (`waterStepOk`). |
+| `altitude` | f32 0..1 | **Persistent elevation map** (percentile-curved). Drives hill shading and snowlines now; mountain rendering, passes and drainage later. Not read per tick. |
+| `road` | u8 | 1 where a road runs; land movers pay half (a road over a river is a bridge) |
+| `landUse` | u8 | Settlement use: plaza, housing, wheat, greens, windmill |
 | `nbr` | i32 × 6 | Neighbour indices (−1 off-map) |
 
 At 512×256 (131k hexes) this is about 6 MB. The main thread mirrors only what it draws.

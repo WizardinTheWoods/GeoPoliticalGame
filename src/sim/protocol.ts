@@ -1,6 +1,7 @@
 // Messages between the main thread (render/UI) and the sim. The UI never mutates sim state:
 // it sends Commands (the AI factions will use the same Command API) and clock changes.
 import type { Stockpile } from './resources';
+import type { Building, Road, Settlement } from './settlements';
 
 export type Command = { kind: 'digCanal'; i: number };
 export type CommandResult = { ok: true; dirty: number[] } | { ok: false; reason: string };
@@ -25,6 +26,13 @@ export interface WorldMessage {
   forest: Uint8Array;
   deposit: Uint8Array;
   canalLinks: Uint8Array;
+  /** Persistent elevation map 0..1. */
+  altitude: Float32Array;
+  road: Uint8Array;
+  landUse: Uint8Array;
+  settlements: Settlement[];
+  buildings: Building[];
+  roads: Road[];
   genMs: number;
 }
 
@@ -37,6 +45,7 @@ export interface HexUpdateMessage {
   forest: Uint8Array;
   deposit: Uint8Array;
   canalLinks: Uint8Array;
+  landUse: Uint8Array;
 }
 
 export interface TickMessage {

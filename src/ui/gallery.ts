@@ -1,10 +1,11 @@
 import { BARGE, ICONS, SHIP, TRADER, TREES, UNIT_SPRITES, type SpriteDef } from '../render/sprites/defs';
 import { makeSprite } from '../render/sprites/pixel';
 import type { Atlas } from '../render/sprites/tiles';
+import type { Prop, PropAtlas } from '../render/sprites/props';
 import { B, BIOMES } from '../sim/terrain';
 
 /** Overlay listing every sprite at a readable scale, for reviewing the art. */
-export function buildGallery(root: HTMLElement, atlas: Atlas) {
+export function buildGallery(root: HTMLElement, atlas: Atlas, props: PropAtlas) {
   root.innerHTML = '';
   const section = (title: string) => {
     const h = document.createElement('h3');
@@ -32,7 +33,40 @@ export function buildGallery(root: HTMLElement, atlas: Atlas) {
     return c;
   };
 
-  const people = section('Peoples');
+  const propCell = (grid: HTMLElement, p: Prop, label: string, scale = 4) => {
+    const pad = 2;
+    const c = document.createElement('canvas');
+    c.width = (Math.max(p.sprite.width, p.shadow.width) + pad * 2) * scale;
+    c.height = (p.sprite.height + 4 + pad * 2) * scale;
+    const x = c.getContext('2d')!;
+    x.imageSmoothingEnabled = false;
+    x.scale(scale, scale);
+    x.fillStyle = '#5f9d37';
+    x.fillRect(0, 0, c.width, c.height);
+    x.globalAlpha = 0.28;
+    x.drawImage(p.shadow, pad + p.sx, pad + p.sy);
+    x.globalAlpha = 1;
+    x.drawImage(p.sprite, pad, pad);
+    cell(grid, c, label);
+  };
+  const bld = section('Buildings (3/4 view, on grass with shadows)');
+  ['Small house', 'House', 'Large house'].forEach((name, s) => {
+    for (const v of [0, 1, 3, 6, 9, 14]) propCell(bld, props.house[s][v], `${name} · v${v}`, s === 2 ? 4 : 5);
+  });
+  props.windmill.forEach((w, k) => propCell(bld, w, `Windmill · v${k}`, 5));
+  const sails = section('Windmill sail frames (animated live)');
+  props.sails.forEach((f, k) => { const c = document.createElement('canvas'); c.width = f.width * 4; c.height = f.height * 4; const x = c.getContext('2d')!; x.imageSmoothingEnabled = false; x.drawImage(f, 0, 0, c.width, c.height); cell(sails, c, `frame ${k}`); });
+  const vehicles = section('Map-scale movers');
+  props.carts.forEach(([right], k) => propCell(vehicles, right, `Ox cart + driver · v${k} (80 CU)`, 5));
+  props.traders.forEach((t, k) => propCell(vehicles, t, `Trader · v${k}`, 6));
+  props.people.slice(0, 4).forEach((t, k) => propCell(vehicles, t, `Person · v${k}`, 6));
+  const nature = section('Trees, bushes and rocks');
+  const groups: [string, Prop[]][] = [['Broadleaf', props.broadleaf], ['Autumn', props.autumn], ['Birch', props.birch], ['Tropical', props.tropical],
+    ['Conifer', props.conifer], ['Snowy conifer', props.snowConifer], ['Acacia', props.acacia], ['Dead', props.dead], ['Bush', props.bush],
+    ['Boulder', props.boulder], ['Copper ore', props.ore.copper], ['Iron ore', props.ore.iron], ['Gold ore', props.ore.gold]];
+  for (const [name, list] of groups) propCell(nature, list[0], name, 5);
+
+  const people = section('Peoples (portraits)');
   for (const d of UNIT_SPRITES) sprite(people, d, 5);
 
   const biomes = section('Biomes (flat land; trees show forest cover)');

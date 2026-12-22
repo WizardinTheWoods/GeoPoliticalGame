@@ -520,6 +520,9 @@ hexes)**, profile, then scale up.
 | Sim clock | **Fixed 10 ms tick** (adjustable), one clock, systems run in order. No per-entity loops. |
 | World data | Landform + biome (Azgaar-style matrix) + features, generated once. Rich data, no per-tick cost. |
 | Zoom | Wheel ≈ 30% per notch, or type a whole-number level 1–100. |
+| Look | Hexes are the rules grid, not the picture: ground is baked per pixel with organic borders, hill shading from the altitude map, 3/4-view props with shadows (Valdrin / RollerCoaster Tycoon feel, our own art). Grid shown on demand. |
+| Magic | No global magic setting and no magic biomes. Magic lives in sub-game layers (e.g. mountain interiors). |
+| Race homelands | Ordinary terrain: elves in large forests, orcs in savanna and swamps, dwarves in mountains and hills, humans anywhere. Used for civ spawn locations. |
 | Order of work | **Core systems before politics.** Political capital and stability come after the core loop. |
 
 Still open: how political capital is earned, and how stability works (deferred until after the core loop).

@@ -108,15 +108,18 @@ describe('movers', () => {
     const w = generateWorld(1337, 128, 96);
     const lt = MOVER_TYPES.trader as LandType;
     const passable = (i: number) => Number.isFinite(BIOMES[w.biome[i]].moveCost);
-    const flats = range(w.n).filter((i) => w.terrain[i] === T.FLAT && passable(i));
-    const hills = range(w.n).filter((i) => w.terrain[i] === T.HILLS && passable(i));
+    const flats = range(w.n).filter((i) => w.terrain[i] === T.FLAT && passable(i) && !w.road[i]);
+    const hills = range(w.n).filter((i) => w.terrain[i] === T.HILLS && passable(i) && !w.road[i]);
     const river = range(w.n).find((i) => w.terrain[i] === T.RIVER);
     expect(flats.length && hills.length && river !== undefined).toBeTruthy();
     for (const i of flats) expect(lt.enterCost(w, i)).toBe(Math.max(1, BIOMES[w.biome[i]].moveCost));
     for (const i of hills) expect(lt.enterCost(w, i)).toBeCloseTo(BIOMES[w.biome[i]].moveCost * 1.6);
     const forest = flats.find((i) => w.biome[i] === B.TEMPERATE_FOREST || w.biome[i] === B.TAIGA);
     if (forest !== undefined) expect(lt.enterCost(w, forest)).toBeGreaterThan(1);
-    expect(lt.enterCost(w, river!)).toBe(LandType.FORD_COST);
+    if (!w.road[river!]) expect(lt.enterCost(w, river!)).toBe(LandType.FORD_COST);
+    // Roads halve the cost (and bridge rivers).
+    const roadHex = range(w.n).find((i) => w.road[i] && w.terrain[i] === T.FLAT);
+    if (roadHex !== undefined) expect(lt.enterCost(w, roadHex)).toBe(Math.max(0.5, BIOMES[w.biome[roadHex]].moveCost * 0.5));
   });
 });
 
@@ -129,7 +132,7 @@ describe('canals', () => {
     const mountain = range(w.n).find((i) => w.terrain[i] === T.MOUNTAIN && w.hasFreshNeighbor(i));
     if (mountain !== undefined) expect(sim.apply({ kind: 'digCanal', i: mountain }).ok).toBe(false);
 
-    const site = range(w.n).find((i) => w.terrain[i] === T.FLAT && w.hasFreshNeighbor(i) && w.forest[i] > 0)!;
+    const site = range(w.n).find((i) => w.terrain[i] === T.FLAT && w.landUse[i] === 0 && w.hasFreshNeighbor(i) && w.forest[i] > 0)!;
     const biomeBefore = w.biome[site];
     const before = { ...sim.stock };
     expect(sim.apply({ kind: 'digCanal', i: site }).ok).toBe(true);
@@ -152,13 +155,14 @@ describe('canal channels', () => {
     const w = sim.world;
     const bits = (m: number) => [0, 1, 2, 3, 4, 5].filter((d) => m & (1 << d)).length;
     // Dig a chain outward from a river: each step picks a land neighbour of the last canal.
-    let cur = range(w.n).find((i) => w.terrain[i] === T.FLAT && w.hasFreshNeighbor(i))!;
+    const free = (i: number) => w.terrain[i] === T.FLAT && w.landUse[i] === 0;
+    let cur = range(w.n).find((i) => free(i) && w.hasFreshNeighbor(i))!;
     const chain: number[] = [];
     for (let k = 0; k < 6; k++) {
       sim.stock.wood = 999; sim.stock.food = 999;
       expect(sim.apply({ kind: 'digCanal', i: cur }).ok).toBe(true);
       chain.push(cur);
-      const next = Array.from(w.nbr.subarray(cur * 6, cur * 6 + 6)).find((j) => j >= 0 && w.terrain[j] === T.FLAT);
+      const next = Array.from(w.nbr.subarray(cur * 6, cur * 6 + 6)).find((j) => j >= 0 && free(j));
       if (next === undefined) break;
       cur = next;
     }
@@ -177,8 +181,8 @@ describe('canal channels', () => {
   it('make boats follow dug channels, not every adjacent canal hex', () => {
     const sim = new Simulation(1337, 192, 128);
     const w = sim.world;
-    const i = range(w.n).find((x) => w.terrain[x] === T.FLAT && w.hasFreshNeighbor(x))!;
-    sim.apply({ kind: 'digCanal', i });
+    const i = range(w.n).find((x) => w.terrain[x] === T.FLAT && w.landUse[x] === 0 && w.hasFreshNeighbor(x))!;
+    expect(sim.apply({ kind: 'digCanal', i }).ok).toBe(true);
     const linked = [0, 1, 2, 3, 4, 5].filter((d) => w.canalLinks[i] & (1 << d));
     for (let d = 0; d < 6; d++) {
       const j = w.nbr[i * 6 + d];

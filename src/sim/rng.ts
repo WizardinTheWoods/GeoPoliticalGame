@@ -22,3 +22,19 @@ export function hash2(x: number, y: number, seed: number): number {
   h ^= h >>> 16;
   return (h >>> 0) / 4294967296;
 }
+
+/**
+ * Seed for a named random stream, e.g. streamSeed(worldSeed, 'rivers'). Each generation stage
+ * draws from its own stream, so adding or changing one stage never reshuffles the others.
+ * FNV-1a over the name, mixed with the world seed.
+ */
+export function streamSeed(seed: number, name: string): number {
+  let h = 0x811c9dc5 ^ (seed | 0);
+  for (let k = 0; k < name.length; k++) h = Math.imul(h ^ name.charCodeAt(k), 0x01000193);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h ^= h >>> 13;
+  return h >>> 0;
+}
+
+/** A seeded random stream for one named purpose. */
+export const stream = (seed: number, name: string): Rng => mulberry32(streamSeed(seed, name));
