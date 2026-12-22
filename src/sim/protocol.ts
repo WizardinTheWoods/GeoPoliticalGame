@@ -3,14 +3,30 @@
 import type { Stockpile } from './resources';
 import type { Building, Road, Settlement } from './settlements';
 
-export type Command = { kind: 'digCanal'; i: number };
-export type CommandResult = { ok: true; dirty: number[] } | { ok: false; reason: string };
+import type { BuildingKind } from './settlements';
+import type { MapGenOptions } from './mapgen';
+
+/** Everything the player (or, later, an AI faction) can do to the world. */
+export type Command =
+  | { kind: 'digCanal'; i: number }
+  | { kind: 'build'; i: number; building: BuildingKind }
+  | { kind: 'demolish'; i: number }
+  | { kind: 'road'; i: number }
+  | { kind: 'removeRoad'; i: number }
+  | { kind: 'chop'; i: number }
+  | { kind: 'plant'; i: number }
+  | { kind: 'field'; i: number; crop: 'wheat' | 'greens' }
+  | { kind: 'spawn'; i: number; mover: string };
+/** `dirty`: hexes whose drawing changed. `lists`: the building or road lists changed. */
+export type CommandResult = { ok: true; dirty: number[]; lists?: boolean } | { ok: false; reason: string };
 
 export type ToWorker =
-  | { type: 'init'; seed: number; w: number; h: number; tickMs: number }
+  | { type: 'init'; seed: number; w: number; h: number; tickMs: number; gen?: MapGenOptions }
   | { type: 'cmd'; cmd: Command }
-  /** speed: sim seconds per real second (0 = paused). */
-  | { type: 'clock'; speed: number };
+  /** speed: sim seconds per real second (0 = paused). tickMs: change the tick length. */
+  | { type: 'clock'; speed?: number; tickMs?: number }
+  /** Change a sim tunable (dev tools). */
+  | { type: 'tune'; key: string; value: number };
 
 export interface WorldMessage {
   type: 'world';
@@ -46,6 +62,10 @@ export interface HexUpdateMessage {
   deposit: Uint8Array;
   canalLinks: Uint8Array;
   landUse: Uint8Array;
+  road: Uint8Array;
+  /** Present when the building or road lists changed. */
+  buildings?: Building[];
+  roads?: Road[];
 }
 
 export interface TickMessage {

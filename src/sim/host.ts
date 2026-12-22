@@ -1,5 +1,7 @@
 import { Simulation } from './sim';
 import type { FromWorker, ToWorker } from './protocol';
+import type { MapGenOptions } from './mapgen';
+import { setSimTunable } from './tunables';
 
 /** How often the host wakes up to run due ticks (ms). Independent of the tick length. */
 const PUMP_MS = 16;
@@ -25,15 +27,21 @@ export class SimHost {
   constructor(private readonly post: (msg: FromWorker, transfer?: Transferable[]) => void) {}
 
   handle(msg: ToWorker) {
-    if (msg.type === 'init') this.init(msg.seed, msg.w, msg.h, msg.tickMs);
+    if (msg.type === 'init') this.init(msg.seed, msg.w, msg.h, msg.tickMs, msg.gen);
     else if (msg.type === 'cmd') this.command(msg.cmd);
-    else if (msg.type === 'clock') this.speed = Math.max(0, Math.min(16, msg.speed));
+    else if (msg.type === 'clock') {
+      if (msg.speed !== undefined) this.speed = Math.max(0, Math.min(16, msg.speed));
+      if (msg.tickMs !== undefined) this.sim?.setTickMs(msg.tickMs);
+    } else if (msg.type === 'tune') {
+      if (!setSimTunable(msg.key, msg.value)) this.post({ type: 'rejected', reason: `Unknown setting ${msg.key}.` });
+      else this.sim?.invalidateMap();
+    }
   }
 
-  private init(seed: number, w: number, h: number, tickMs: number) {
+  private init(seed: number, w: number, h: number, tickMs: number, gen: MapGenOptions = {}) {
     if (this.timer) clearInterval(this.timer);
     const t0 = performance.now();
-    const sim = (this.sim = new Simulation(seed, w, h, tickMs));
+    const sim = (this.sim = new Simulation(seed, w, h, tickMs, gen));
     const genMs = performance.now() - t0;
     const world = sim.world;
     const out = {
@@ -86,8 +94,9 @@ export class SimHost {
     this.post({
       type: 'hexes', idx,
       terrain: pickU8(w.terrain), ground: pickU8(w.ground), forest: pickU8(w.forest), deposit: pickU8(w.deposit),
-      canalLinks: pickU8(w.canalLinks), landUse: pickU8(w.landUse),
+      canalLinks: pickU8(w.canalLinks), landUse: pickU8(w.landUse), road: pickU8(w.road),
       fertility: Float32Array.from(idx, (i) => w.fertility[i]),
+      ...(res.lists ? structuredClone({ buildings: w.buildings, roads: w.roads }) : {}),
     });
   }
 }

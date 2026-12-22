@@ -5,6 +5,7 @@ import { B, BIOMES, T } from '../sim/terrain';
 import { HALF_W, HEX_H, HEX_W, ROW_H, hexX, hexY, pixelToHex } from './hexgeom';
 import { rgb } from './sprites/pixel';
 import type { WorldView } from './worldView';
+import { RENDER_TUNABLES } from './tunables';
 
 // The ground layer: every pixel of a chunk is computed from the hex data, once, when the
 // chunk is baked. Hexes stay the rules grid; the picture is continuous.
@@ -53,7 +54,6 @@ const FOAM: RGB = rgb('#b4dbe9');
 const FRESH: RGB = rgb('#4b9bc2');
 const FRESH_SHALLOW: RGB = rgb('#68b2d4');
 
-const WARP = 11; // px of border displacement (~0.4 hex)
 const MARGIN = 3; // extra pixels computed around a chunk for edge tests
 
 /** Material codes stored per pixel during a bake. */
@@ -64,7 +64,7 @@ export class GroundContext {
   /** For ocean hexes: hex steps to the nearest land (1 = coastal). 0 on land. */
   readonly oceanDist: Uint8Array;
   /** Road segments in world pixels: x1, y1, x2, y2 (smoothed polylines). */
-  readonly roadSegs: Float32Array;
+  roadSegs: Float32Array;
   /** Each hex's neighbourhood out to two rings (19 hexes, -1 off-map), for smooth altitude. */
   readonly ring2: Int32Array;
   readonly salt: number;
@@ -76,9 +76,13 @@ export class GroundContext {
     this.ring2 = buildRing2(view);
   }
 
+  /** Rebuild road polylines after roads or settlements change. */
+  refreshRoads() { this.roadSegs = buildRoadSegments(this.view, this.salt); }
+
   /** Hex under a warped world position (the one the ground shows there), or -1 off the map. */
   warpedHex(wx: number, wy: number): number {
     const s = this.salt;
+    const WARP = RENDER_TUNABLES.borderWarp;
     const dx = (valueNoise(wx * 0.06, wy * 0.06, s) - 0.5) * 2 * WARP + (hash2(wx | 0, wy | 0, s + 1) - 0.5) * 2;
     const dy = (valueNoise(wx * 0.06 + 71.3, wy * 0.06 + 19.7, s + 2) - 0.5) * 2 * WARP + (hash2(wx | 0, wy | 0, s + 3) - 0.5) * 2;
     return pixelToHex(wx + dx, wy + dy, this.view.w, this.view.h);
@@ -305,7 +309,7 @@ export function bakeGround(g: GroundContext, img: ImageData, ox: number, oy: num
         }
         // Hill shading: brighter on slopes facing the sun (upper left).
         const gx = altAt(x + 1, y) - altAt(x - 1, y), gy = altAt(x, y + 1) - altAt(x, y - 1);
-        shade *= Math.max(0.55, Math.min(1.4, 1 + (gx + gy) * 0.35));
+        shade *= Math.max(0.55, Math.min(1.4, 1 + (gx + gy) * RENDER_TUNABLES.hillShade));
         if (fertilityOverlay) col = mix(col, fertilityRGB(view.fertility[h]), 0.55);
       }
       const o = (y * W + x) * 4;

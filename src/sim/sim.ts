@@ -2,6 +2,9 @@ import { generateWorld } from './mapgen';
 import { LandType, MOVER_KEYS, MOVER_TYPES, Mover, type MoverType } from './movers';
 import { PathFinder } from './path';
 import type { Command, CommandResult } from './protocol';
+import { applyCreative } from './commands';
+import { SIM_TUNABLES } from './tunables';
+import type { MapGenOptions } from './mapgen';
 import { RESOURCES, START_STOCK, type Stockpile } from './resources';
 import { stream, type Rng } from './rng';
 import { LAND_USE } from './settlements';
@@ -12,8 +15,9 @@ import { labelComponents, type Components, type World } from './world';
 /** Default sim tick length. Everything in the sim happens on tick boundaries. */
 export const DEFAULT_TICK_MS = 10;
 export const CANAL_COST: Partial<Stockpile> = { wood: 5, food: 15 };
-/** Floats per mover in the snapshot sent to the renderer. */
-export const MOVER_STRIDE = 7;
+/** Layout of one mover in the snapshot sent to the renderer (Float32Array, MOVER_STRIDE floats each). */
+export const MS = { TYPE: 0, AT: 1, NEXT: 2, PROGRESS: 3, SPEED: 4, USED: 5, CAPACITY: 6, HEALTH: 7, MAX_HEALTH: 8, CREW: 9, CARGO: 10, DEST: 15 } as const;
+export const MOVER_STRIDE = 16;
 
 /**
  * The whole game state, advanced one fixed tick at a time by step(). Contains no DOM and no
@@ -25,7 +29,7 @@ export class Simulation {
   readonly rng: Rng;
   readonly paths: PathFinder;
   readonly movers: Mover[] = [];
-  readonly dt: number;
+  dt: number;
   stock: Stockpile = { ...START_STOCK };
   tick = 0;
   /** Bumped whenever hexes change, so cached reachability is rebuilt. */
@@ -34,9 +38,9 @@ export class Simulation {
   /** Dig order of each canal hex, so a new canal extends the most recent adjacent one. */
   private canalSeq = new Map<number, number>();
 
-  constructor(readonly seed: number, w: number, h: number, readonly tickMs = DEFAULT_TICK_MS) {
+  constructor(readonly seed: number, w: number, h: number, public tickMs = DEFAULT_TICK_MS, gen: MapGenOptions = {}) {
     this.dt = tickMs / 1000;
-    this.world = generateWorld(seed, w, h);
+    this.world = generateWorld(seed, w, h, gen);
     this.rng = stream(seed, 'sim');
     this.paths = new PathFinder(this.world);
     this.spawnDemoMovers();
@@ -50,6 +54,16 @@ export class Simulation {
     this.reach.set(type, { version: this.mapVersion, comps });
     return comps;
   }
+
+  setTickMs(ms: number) {
+    this.tickMs = Math.max(1, Math.min(1000, Math.round(ms)));
+    this.dt = this.tickMs / 1000;
+  }
+
+  /** Call after any change that affects where or how cheaply movers can travel. */
+  invalidateMap() { this.mapVersion++; }
+
+  spawnMover(type: MoverType, at: number): Mover { return this.spawn(type, at); }
 
   private spawn(type: MoverType, at: number): Mover {
     const m = new Mover(this.movers.length, type, at);
@@ -68,14 +82,10 @@ export class Simulation {
     }
     // Land traffic starts in settlements: an ox cart per village or town, a trader per settlement.
     const towns = this.world.settlements;
+    // Cargo starts empty: there is no economy to fill it yet.
     for (const s of towns) {
-      const t = this.spawn(MOVER_TYPES.trader, s.center);
-      for (const r of RESOURCES) t.load(r, Math.floor(this.rng() * 15));
-      if (s.tier >= 1) {
-        const c = this.spawn(MOVER_TYPES.cart, s.center);
-        c.load('food', 20 + Math.floor(this.rng() * 40));
-        c.load('wood', Math.floor(this.rng() * 20));
-      }
+      this.spawn(MOVER_TYPES.trader, s.center);
+      if (s.tier >= 1) this.spawn(MOVER_TYPES.cart, s.center);
     }
     if (towns.length === 0) {
       const land = largest(this.reachable(MOVER_TYPES.trader))[0];
@@ -116,12 +126,10 @@ export class Simulation {
   }
 
   apply(cmd: Command): CommandResult {
-    switch (cmd.kind) {
-      case 'digCanal': return this.digCanal(cmd.i);
-    }
+    return applyCreative(this, cmd);
   }
 
-  private digCanal(i: number): CommandResult {
+  digCanal(i: number): CommandResult {
     const w = this.world;
     if (i < 0 || i >= w.n) return { ok: false, reason: 'Off the map.' };
     const t = w.terrain[i];
@@ -132,10 +140,12 @@ export class Simulation {
       return { ok: false, reason: 'Canals cannot be dug through buildings.' };
     }
     if (!w.hasFreshNeighbor(i)) return { ok: false, reason: 'A canal must connect to fresh water (river, lake or canal).' };
-    for (const [k, v] of Object.entries(CANAL_COST) as [keyof Stockpile, number][]) {
-      if (this.stock[k] < v) return { ok: false, reason: `Not enough ${k} (needs ${v}).` };
+    if (!SIM_TUNABLES.creativeFree) {
+      for (const [k, v] of Object.entries(CANAL_COST) as [keyof Stockpile, number][]) {
+        if (this.stock[k] < v) return { ok: false, reason: `Not enough ${k} (needs ${v}).` };
+      }
+      for (const [k, v] of Object.entries(CANAL_COST) as [keyof Stockpile, number][]) this.stock[k] -= v;
     }
-    for (const [k, v] of Object.entries(CANAL_COST) as [keyof Stockpile, number][]) this.stock[k] -= v;
     // Link to exactly one parent: the most recently dug adjacent canal, else an adjacent river or lake.
     let parentDir = -1, bestSeq = -1;
     for (let d = 0; d < 6; d++) {
@@ -163,18 +173,23 @@ export class Simulation {
     return { ok: true, dirty };
   }
 
-  /** Per mover: [typeIndex, fromHex, toHex, progress, hexesPerSecond, cargoUsed, cargoCapacity]. */
+  /** Every mover packed as MOVER_STRIDE floats (layout in MS). Cargo follows RESOURCES order. */
   moverSnapshot(): Float32Array {
     const out = new Float32Array(this.movers.length * MOVER_STRIDE);
     this.movers.forEach((m, k) => {
       const o = k * MOVER_STRIDE;
-      out[o] = MOVER_KEYS.indexOf(m.type.key as never);
-      out[o + 1] = m.at;
-      out[o + 2] = m.next;
-      out[o + 3] = m.progress;
-      out[o + 4] = m.segmentSpeed;
-      out[o + 5] = m.cargoUsed;
-      out[o + 6] = m.type.cargoCapacity;
+      out[o + MS.TYPE] = MOVER_KEYS.indexOf(m.type.key as never);
+      out[o + MS.AT] = m.at;
+      out[o + MS.NEXT] = m.next;
+      out[o + MS.PROGRESS] = m.progress;
+      out[o + MS.SPEED] = m.segmentSpeed;
+      out[o + MS.USED] = m.cargoUsed;
+      out[o + MS.CAPACITY] = m.type.cargoCapacity;
+      out[o + MS.HEALTH] = m.health;
+      out[o + MS.MAX_HEALTH] = m.type.maxHealth;
+      out[o + MS.CREW] = m.type.crew;
+      RESOURCES.forEach((r, j) => { out[o + MS.CARGO + j] = m.cargo[r] ?? 0; });
+      out[o + MS.DEST] = m.path.length ? m.path[m.path.length - 1] : m.at;
     });
     return out;
   }

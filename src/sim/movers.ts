@@ -1,5 +1,6 @@
 import type { ResourceKey } from './resources';
 import { BIOMES, T, TERRAIN, WATER, isLand, type WaterKind } from './terrain';
+import { SIM_TUNABLES } from './tunables';
 import type { World } from './world';
 
 /**
@@ -23,7 +24,7 @@ export abstract class MoverType {
     readonly crew: number = 1,
   ) {}
   /** Cheapest possible enterCost; lets A* keep an admissible heuristic. */
-  readonly minCost: number = 1;
+  get minCost(): number { return 1; }
   abstract canEnter(world: World, i: number): boolean;
   /** Cost of entering hex i, >= 1. Time to cross a hex = cost / speed. */
   enterCost(_world: World, _i: number): number { return 1; }
@@ -49,9 +50,9 @@ export class BoatType extends MoverType {
  * Roads halve the cost of a hex (a road across a river is a bridge: no ford penalty).
  */
 export class LandType extends MoverType {
-  static readonly FORD_COST = 3;
-  static readonly ROAD_MULT = 0.5;
-  override readonly minCost = LandType.ROAD_MULT;
+  static get FORD_COST() { return SIM_TUNABLES.fordCost; }
+  static get ROAD_MULT() { return SIM_TUNABLES.roadMult; }
+  override get minCost(): number { return LandType.ROAD_MULT; }
   canEnter(world: World, i: number): boolean {
     const t = world.terrain[i];
     if (t === T.RIVER || t === T.CANAL) return true;
@@ -123,7 +124,7 @@ export class Mover {
 
   /** Damaged movers slow down, to a minimum of half speed. */
   get effectiveSpeed(): number {
-    return this.type.speed * (0.5 + 0.5 * (this.health / this.type.maxHealth));
+    return this.type.speed * SIM_TUNABLES.moverSpeedScale * (0.5 + 0.5 * (this.health / this.type.maxHealth));
   }
 
   /** Hexes per second along the current segment (speed / cost of the hex being entered). */

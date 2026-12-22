@@ -7,11 +7,15 @@ import { buildPropAtlas } from './render/sprites/props';
 import { WorldView } from './render/worldView';
 import { MOVER_KEYS, MOVER_TYPES } from './sim/movers';
 import type { FromWorker, ToWorker } from './sim/protocol';
-import { DEFAULT_TICK_MS, MOVER_STRIDE } from './sim/sim';
+import { DEFAULT_TICK_MS, MOVER_STRIDE, MS } from './sim/sim';
 import { BIOMES, DEPOSIT_RESOURCE, T, TERRAIN, WATER_NAMES, collectable, isLand } from './sim/terrain';
 import { startSim, type SimLink } from './simLink';
 import { buildGallery } from './ui/gallery';
 import { SPEEDS, TopBar, type Tool } from './ui/topbar';
+import { buildToolsMenu, markActiveTool, toolById } from './ui/tools';
+import { MoverPanel } from './ui/moverPanel';
+import { buildDevTools } from './ui/devtools';
+import { RENDER_TUNABLES } from './render/tunables';
 
 const params = new URLSearchParams(location.search);
 const intParam = (k: string, def: number, lo: number, hi: number) => {
@@ -21,7 +25,9 @@ const intParam = (k: string, def: number, lo: number, hi: number) => {
 const seed = intParam('seed', 1337, 0, 2 ** 31);
 const mapW = intParam('w', 192, 16, 1024);
 const mapH = intParam('h', 128, 16, 1024);
-const tickMs = intParam('tick', DEFAULT_TICK_MS, 1, 1000);
+let tickMs = intParam('tick', DEFAULT_TICK_MS, 1, 1000);
+RENDER_TUNABLES.targetFps = intParam('fps', RENDER_TUNABLES.targetFps, 5, 144);
+let world = { seed, w: mapW, h: mapH };
 
 const canvas = document.getElementById('map') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d', { alpha: false })!;
@@ -30,6 +36,8 @@ const toast = document.getElementById('toast')!;
 const galleryEl = document.getElementById('gallery')!;
 const status = document.getElementById('status')!;
 const perf = document.getElementById('perf')!;
+const toolsMenu = document.getElementById('tools-menu')!;
+const devEl = document.getElementById('devtools')!;
 
 const atlas = buildAtlas();
 const propAtlas = buildPropAtlas();
@@ -54,8 +62,21 @@ function showToast(text: string) {
   toastTimer = setTimeout(() => toast.classList.remove('show'), 2500);
 }
 
+const moverPanel = new MoverPanel(document.getElementById('mover-panel')!, atlas, propAtlas, () => view?.w ?? 1, () => {
+  moverPanel.close();
+  if (renderer) renderer.selectedMover = -1;
+});
+
+const applyGrid = () => { if (renderer) renderer.showGrid = gridOn || tool !== 'inspect'; };
 const topbar = new TopBar(document.getElementById('topbar')!, {
-  onTool: (t) => { tool = t; canvas.style.cursor = t === 'canal' ? 'crosshair' : 'default'; if (renderer) renderer.showGrid = gridOn || t === 'canal'; },
+  onTool: (t) => {
+    tool = t;
+    canvas.style.cursor = t === 'inspect' ? 'default' : 'crosshair';
+    markActiveTool(toolsMenu, t);
+    applyGrid();
+  },
+  onToolsMenu: () => toolsMenu.classList.toggle('hidden'),
+  onDev: () => devEl.classList.toggle('hidden'),
   onFertility: (on) => renderer?.setFertilityOverlay(on),
   onGallery: () => galleryEl.classList.toggle('hidden'),
   onZoomLevel: (level) => cam.setLevelAt(canvas.clientWidth / 2, canvas.clientHeight / 2, level),
@@ -68,7 +89,8 @@ function onSimMessage(m: FromWorker) {
     case 'world': {
       view = new WorldView(m);
       renderer = new MapRenderer(view, atlas, propAtlas);
-      renderer.showGrid = gridOn || tool === 'canal';
+      applyGrid();
+      moverPanel.close();
       if (topbar.fertility) renderer.setFertilityOverlay(true);
       // Open on the first town (settlements are ordered best site first), else near the centre.
       const town = view.settlements.find((st) => st.tier === 2) ?? view.settlements[0];
@@ -77,15 +99,17 @@ function onSimMessage(m: FromWorker) {
       cam.zoom = 2;
       cam.centerOn(hexX(c, r) + HEX_W / 2, hexY(r) + HEX_H / 2, canvas.clientWidth, canvas.clientHeight);
       status.textContent = `seed ${m.seed} · ${m.w}×${m.h} hexes · generated in ${m.genMs.toFixed(0)} ms`;
+      world = { seed: m.seed, w: m.w, h: m.h };
       break;
     }
     case 'tick':
       movers = { data: m.movers, receivedAt: performance.now() };
       lastTick = m;
       topbar.setStock(m.stock);
+      moverPanel.update(m.movers);
       break;
     case 'hexes':
-      view?.apply(m);
+      if (view?.apply(m)) renderer?.listsChanged();
       renderer?.markDirty(m.idx);
       updateInfo();
       break;
@@ -94,6 +118,18 @@ function onSimMessage(m: FromWorker) {
       break;
   }
 }
+buildToolsMenu(toolsMenu, (id) => { topbar.setTool(id); toolsMenu.classList.add('hidden'); });
+buildDevTools(devEl, {
+  onRebake: () => renderer?.rebakeAll(),
+  onSimTune: (key, value) => send({ type: 'tune', key, value }),
+  onTickMs: (ms) => { tickMs = ms; send({ type: 'clock', tickMs: ms }); },
+  onRegenerate: (s, w, h, gen) => {
+    world = { seed: s, w, h };
+    send({ type: 'init', seed: s, w, h, tickMs, gen });
+    send({ type: 'clock', speed: topbar.speed });
+  },
+}, { ...world, tickMs });
+
 void startSim({ type: 'init', seed, w: mapW, h: mapH, tickMs }, onSimMessage).then((l) => {
   link = l;
   send({ type: 'clock', speed: topbar.speed });
@@ -115,8 +151,8 @@ function moversAt(i: number): string[] {
   const out: string[] = [];
   const d = movers.data;
   for (let k = 0; k < d.length; k += MOVER_STRIDE) {
-    if (d[k + 1] !== i) continue;
-    out.push(`${MOVER_TYPES[MOVER_KEYS[d[k]]].name} ${d[k + 5]}/${d[k + 6]} CU`);
+    if (d[k + MS.AT] !== i) continue;
+    out.push(`${MOVER_TYPES[MOVER_KEYS[d[k + MS.TYPE]]].name} ${d[k + MS.USED]}/${d[k + MS.CAPACITY]} CU`);
   }
   return out;
 }
@@ -159,31 +195,40 @@ canvas.addEventListener('pointermove', (e) => {
   if (renderer) { renderer.hover = hexUnderMouse(); updateInfo(); }
 });
 canvas.addEventListener('pointerup', () => {
-  if (drag && !drag.moved && tool === 'canal') {
-    const i = hexUnderMouse();
-    if (i >= 0) send({ type: 'cmd', cmd: { kind: 'digCanal', i } });
+  if (drag && !drag.moved && renderer && view) {
+    const [wx, wy] = cam.toWorld(mouse[0], mouse[1]);
+    const def = toolById(tool);
+    if (def) {
+      const i = hexUnderMouse();
+      if (i >= 0) send({ type: 'cmd', cmd: def.command(i) });
+    } else if (movers) {
+      // Inspect: click a boat, cart or trader to see its cargo.
+      const m = renderer.moverAt(wx, wy, 10 / Math.min(1, cam.zoom));
+      if (m >= 0) { moverPanel.open(m, movers.data); renderer.selectedMover = m; }
+    }
   }
   drag = null;
 });
 canvas.addEventListener('pointerleave', () => { if (renderer) { renderer.hover = -1; updateInfo(); } });
-// One mouse-wheel notch (deltaY ≈ 100) zooms by about 30%, i.e. about 6 zoom levels.
-const WHEEL_ZOOM_PER_PIXEL = Math.log(1.3) / 100;
+// One mouse-wheel notch (deltaY ≈ 100) zooms by RENDER_TUNABLES.wheelStep (default 1.3×).
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY; // lines → pixels (Firefox)
-  cam.zoomAt(e.offsetX, e.offsetY, Math.exp(-dy * WHEEL_ZOOM_PER_PIXEL));
+  cam.zoomAt(e.offsetX, e.offsetY, Math.exp((-dy * Math.log(RENDER_TUNABLES.wheelStep)) / 100));
 }, { passive: false });
 
 const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement) return;
   const k = e.key.toLowerCase();
+  if (k === '`') { devEl.classList.toggle('hidden'); return; }
+  if (k === 't') { toolsMenu.classList.toggle('hidden'); return; }
   keys.add(k);
   if (k === 'f') topbar.toggleFertility();
   else if (k === 'c') topbar.setTool('canal');
-  else if (k === 'escape') topbar.setTool('inspect');
+  else if (k === 'escape') { topbar.setTool('inspect'); toolsMenu.classList.add('hidden'); }
   else if (k === 'g') galleryEl.classList.toggle('hidden');
-  else if (k === 'h') { gridOn = !gridOn; if (renderer) renderer.showGrid = gridOn || tool === 'canal'; }
+  else if (k === 'h') { gridOn = !gridOn; applyGrid(); }
   else if (k === ' ') { e.preventDefault(); topbar.setSpeed(topbar.speed === 0 ? 1 : 0); }
   else if (k >= '0' && k <= '3') topbar.setSpeed(SPEEDS[Number(k)]);
   else if (k === '=' || k === '+') cam.setLevelAt(canvas.clientWidth / 2, canvas.clientHeight / 2, Math.min(100, cam.level + 5));
@@ -200,11 +245,18 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
+// The draw loop runs at most RENDER_TUNABLES.targetFps. It is independent of the sim, which keeps
+// its own fixed tick in the worker; movers are extrapolated between sim snapshots either way.
 let lastT = performance.now();
 let fpsAcc = 0, fpsFrames = 0, fps = 0;
 function frame(now: number) {
-  const dt = (now - lastT) / 1000;
-  lastT = now;
+  requestAnimationFrame(frame);
+  const interval = 1000 / RENDER_TUNABLES.targetFps;
+  const since = now - lastT;
+  if (since < interval - 1) return; // not time for a frame yet (1 ms slack for timer jitter)
+  const dt = since / 1000;
+  // Keep a steady cadence: carry the overshoot into the next frame's budget.
+  lastT = since >= interval ? now - (since % interval) : now;
   const pan = (600 * dt) / cam.zoom;
   if (keys.has('a') || keys.has('arrowleft')) cam.x -= pan;
   if (keys.has('d') || keys.has('arrowright')) cam.x += pan;
@@ -220,9 +272,8 @@ function frame(now: number) {
     const clock = lastTick
       ? `tick ${lastTick.tick} @ ${lastTick.tickMs} ms · ${lastTick.speed ? `${lastTick.speed}×` : 'paused'} · sim ${lastTick.stepMs.toFixed(3)} ms/tick`
       : 'starting sim…';
-    perf.textContent = `${fps.toFixed(0)} fps · draw ${(performance.now() - t0).toFixed(1)} ms · ${lf.overview ? 'overview' : `${lf.chunksDrawn} chunks (last bake ${lf.bakeMs.toFixed(0)} ms)`} · ${clock}`;
+    perf.textContent = `${fps.toFixed(0)}/${RENDER_TUNABLES.targetFps} fps · draw ${(performance.now() - t0).toFixed(1)} ms · ${lf.overview ? 'overview' : `${lf.chunksDrawn} chunks (last bake ${lf.bakeMs.toFixed(0)} ms)`} · ${clock}`;
   }
-  requestAnimationFrame(frame);
 }
 /** While paused, stop extrapolating mover positions. */
 function freeze(f: MoverFrame | null): MoverFrame | null {

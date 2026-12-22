@@ -38,8 +38,11 @@ Controls:
 - **Zoom:** mouse wheel (about 30% per notch), **+ / −** (5 levels), or type a level from
   1 to 100 in the Zoom box.
 - **Speed:** **Space** pauses; **1 / 2 / 3** for 1×, 2×, 4×.
-- **Tools:** **C** dig canal, **F** fertility overlay, **G** sprite sheet, **Esc** inspect.
-- **URL options:** `?seed=42&w=256&h=160&tick=10` (tick length in ms).
+- **Tools:** **T** opens the creative tools menu (build houses and windmills, roads and bridges,
+  chop and plant trees, fields, canals, spawn movers). **Esc** returns to inspect. In inspect
+  mode, click a boat, cart or trader to see its cargo.
+- **Views:** **F** fertility overlay, **H** hex grid, **G** sprite sheet, **`** dev tools.
+- **URL options:** `?seed=42&w=256&h=160&tick=10&fps=32` (sim tick length in ms; frame-rate cap).
 
 Architecture map: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 

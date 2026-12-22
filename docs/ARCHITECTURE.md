@@ -80,7 +80,9 @@ flowchart LR
 | `sim/protocol.ts` | Message and `Command` types, the only contract between threads | — | `sim/resources` (types) |
 | `sim/host.ts` | `SimHost`: owns the **clock** (fixed-step accumulator), batches ticks, posts snapshots, applies commands | clock: speed, accumulator | `sim/sim` |
 | `sim/worker.ts` | Five lines: binds `SimHost` to the worker's `postMessage` | — | `sim/host` |
-| `sim/sim.ts` | `Simulation`: `step()` (the systems), `apply(cmd)`, snapshots, reachability cache | movers, stockpile, tick count, RNG | everything in `sim/` |
+| `sim/sim.ts` | `Simulation`: `step()` (the systems), `apply(cmd)`, mover snapshot (layout `MS`, `MOVER_STRIDE` floats each), reachability cache | movers, stockpile, tick count, RNG | everything in `sim/` |
+| `sim/commands.ts` | Creative commands (build, demolish, road/bridge, remove road, chop, plant, field, spawn, canal): validate → mutate → return dirty hexes and whether the lists changed | — | `sim/*` |
+| `sim/tunables.ts` | `SIM_TUNABLES`: sim constants dev tools may change (road cost, ford cost, mover speed, creative-free) | the tunable values | — |
 | `sim/world.ts` | `World`: per-hex typed arrays; fertility rule; canal step rule (`waterStepOk`); `labelComponents` | all hex fields | `hex`, `terrain` |
 | `sim/mapgen.ts` | One-time world generation (elevation → landform → water → climate → biome → forest → deposits → fertility + altitude map → settlements). Each stage draws from its own named seed stream. | — (fills a `World`) | `noise`, `rng`, `terrain`, `world`, `settlements` |
 | `sim/settlements.ts` | One-time settlement placement: site scoring, towns/villages/hamlets, building slots, fields, windmills, roads between settlements | — (fills `World` lists and `road`/`landUse`) | `hex`, `movers`, `path`, `rng`, `terrain` |
@@ -102,7 +104,11 @@ flowchart LR
 | `render/sprites/tiles.ts` | Builds the tile **atlas** once at startup: 64 canal shapes, hover outline, grid outline, boat sprites (older hex tiles kept for the gallery) | atlas | `defs`, `pixel`, `sim/terrain` |
 | `render/sprites/pixel.ts` | Text sprite → canvas, flips, colour parse | — | — |
 | **ui** | | | `render/*`, `sim` tables |
-| `ui/topbar.ts` | Resource bar, speed, zoom box, tools | button state | |
+| `ui/topbar.ts` | Resource bar, speed, zoom box, Inspect / Tools / Fertility / Sprites / Dev buttons | button state | |
+| `ui/tools.ts` | Tool definitions (each maps a hex click to a `Command`) and the tools menu | — | `sim/protocol` types |
+| `ui/moverPanel.ts` | Panel for a clicked mover: health, crew, cargo capacity and contents, destination; refreshed per snapshot | open mover index | |
+| `ui/devtools.ts` | Sliders for render and sim tunables, tick length, world regeneration | — | `render/tunables`, `sim/tunables` |
+| `render/tunables.ts` | `RENDER_TUNABLES`: frame-rate cap, wheel zoom step, shadow opacity, hill shading, border wobble, mover enlargement (`rebake` marks those baked into chunks) | the tunable values | — |
 | `ui/zoomLevel.ts` | Validates typed zoom: whole number 1–100 | — | — |
 | `ui/gallery.ts` | Sprite sheet overlay | — | |
 | `scripts/inline.mjs` | Post-build: one self-contained HTML file (`npm run build:single`) | — | node only |
@@ -124,12 +130,14 @@ Breaking this direction is how a codebase rots, so treat it as a lint rule.
 | Canal dig order | `Simulation.canalSeq` (sparse map) | `digCanal` | on command |
 | Movers (position, path, progress, health, cargo) | `Simulation.movers` | movement system | every tick |
 | Stockpile | `Simulation.stock` | commands (later: economy system) | on command (later: per tick) |
-| Clock (speed, accumulator) | `SimHost` | `clock` messages, pump | every wake-up |
+| Clock (speed, tick length, accumulator) | `SimHost` / `Simulation.tickMs` | `clock` messages, pump | every wake-up |
+| Sim tunables | `SIM_TUNABLES` (worker copy is authoritative) | `tune` messages, between ticks | on dev-tool change |
+| Render tunables | `RENDER_TUNABLES` | dev tools, `?fps=` | on dev-tool change |
 | Hex mirror | `WorldView` | `world` / `hexes` messages | on generation / on command |
 | Mover snapshot | `main.ts` (`movers`, `lastTick`) | `tick` messages | ~60 times a second |
 | Chunk bitmaps, overview image, ground context | `MapRenderer` | renderer, after `markDirty` | lazily |
 | Camera | `Camera` | input | per input event |
-| Tool, overlay toggles, hover | `TopBar` / `main.ts` / `MapRenderer.hover` | input | per input event |
+| Tool, overlay toggles, hover, selected mover | `TopBar` / `main.ts` / `MapRenderer.hover` / `MapRenderer.selectedMover` | input | per input event |
 
 ---
 
@@ -238,10 +246,23 @@ The overview draws one colour per hex, built once and patched per changed hex.
 
 ```mermaid
 stateDiagram-v2
-  Inspect --> Canal: C / button
-  Canal --> Inspect: Esc / button
-  Canal --> Canal: click → Command digCanal (sim may reject with a reason; on success it links to one parent channel)
+  Inspect --> Inspect: click a mover → mover panel (hit test on last frame's mover positions)
+  Inspect --> Tool: pick a tool in the menu (T opens it)
+  Tool --> Tool: click hex → tool.command(hex) → sim validates → 'hexes' (dirty, lists?) or 'rejected' (toast)
+  Tool --> Inspect: Esc / Inspect button
 ```
+
+While a tool is active the hex grid shows. A successful command returns its dirty hexes; if it
+changed the building or road lists, the message carries the new lists and the renderer re-indexes
+buildings and rebuilds road polylines before re-baking the dirty chunks.
+
+### 5.7 Frame loop (main thread)
+
+The draw loop runs on `requestAnimationFrame` but draws at most `RENDER_TUNABLES.targetFps`
+(default 32, `?fps=`), carrying any overshoot so the cadence stays steady. It is independent of
+the sim tick (default 10 ms, in the worker). Movers are extrapolated between sim snapshots, so a
+low frame rate never slows the game. Frames can only land on display refreshes, so on a 60 Hz
+screen a 32 fps cap gives 30 fps.
 
 ---
 
@@ -358,7 +379,11 @@ or flow fields).
   `biomeFor` special cases. Its art comes from the row's colours and detail.
 - **Add a mover type:** add a row to `MOVER_TYPES`, subclassing `MoverType` only if it moves
   under new rules. Add a sprite in `defs.ts` and an `atlas.movers` entry.
-- **Add a command:** add a variant to `Command` in `protocol.ts`, a case in
-  `Simulation.apply`, return `dirty` hexes, and add a test.
+- **Add a command:** add a variant to `Command` in `protocol.ts` and a case in
+  `sim/commands.ts`. Return the `dirty` hexes (and `lists: true` if building or road lists
+  changed), and add a test. For a player tool, add a row to `TOOLS` in `ui/tools.ts`.
+- **Add a tunable:** add it to `SIM_TUNABLES` + `SIM_TUNABLE_DEFS` (sim) or `RENDER_TUNABLES` +
+  `RENDER_TUNABLE_DEFS` (render, with `rebake` if it is baked into chunks). Read it where it's used;
+  the dev panel picks it up automatically.
 - **Add a resource:** add it to `RESOURCES` and `RESOURCE_INFO`, add an icon in `ICONS`, and
   handle it in `collectable()` if it comes from hexes.

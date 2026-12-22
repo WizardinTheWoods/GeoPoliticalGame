@@ -3,6 +3,7 @@ import { generateWorld } from '../src/sim/mapgen';
 import { LandType, MOVER_TYPES } from '../src/sim/movers';
 import { Simulation } from '../src/sim/sim';
 import { B, BIOMES, T, WATER, biomeFor, isFresh } from '../src/sim/terrain';
+import { SIM_TUNABLES } from '../src/sim/tunables';
 
 const hashArr = (a: ArrayLike<number>) => { let h = 0; for (let i = 0; i < a.length; i++) h = (Math.imul(h, 31) + Math.round(a[i] * 1000)) | 0; return h; };
 const range = (n: number) => Array.from({ length: n }, (_, i) => i);
@@ -135,7 +136,9 @@ describe('canals', () => {
     const site = range(w.n).find((i) => w.terrain[i] === T.FLAT && w.landUse[i] === 0 && w.hasFreshNeighbor(i) && w.forest[i] > 0)!;
     const biomeBefore = w.biome[site];
     const before = { ...sim.stock };
+    SIM_TUNABLES.creativeFree = 0; // check the paid path
     expect(sim.apply({ kind: 'digCanal', i: site }).ok).toBe(true);
+    SIM_TUNABLES.creativeFree = 1;
     expect(w.terrain[site]).toBe(T.CANAL);
     expect(w.ground[site]).toBe(T.FLAT);
     expect(w.biome[site]).toBe(biomeBefore);
