@@ -1,6 +1,7 @@
 import { buildNeighbors } from './hex';
 import { BIOMES, T, TERRAIN, isFresh, isLand, type WaterKind } from './terrain';
-import type { Building, Road, Settlement } from './settlements';
+import type { Road, Settlement } from './settlements';
+import type { Building } from './buildings';
 
 /**
  * Tier-0 "field" state: one entry per hex, stored as typed arrays (struct-of-arrays).
@@ -31,6 +32,11 @@ export class World {
   readonly road: Uint8Array;
   /** What a settlement uses the hex for (LAND_USE.*). */
   readonly landUse: Uint8Array;
+  /** Cattle grazing on the hex (each cow makes food). */
+  readonly cattle: Uint8Array;
+  /** River flow: the next hex downstream (from the river's carve order), or -1. */
+  readonly flow: Int32Array;
+  nextBuildingId = 0;
   readonly nbr: Int32Array;
   settlements: Settlement[] = [];
   buildings: Building[] = [];
@@ -51,6 +57,8 @@ export class World {
     this.canalLinks = new Uint8Array(n);
     this.road = new Uint8Array(n);
     this.landUse = new Uint8Array(n);
+    this.cattle = new Uint8Array(n);
+    this.flow = new Int32Array(n).fill(-1);
     this.nbr = buildNeighbors(w, h);
   }
 

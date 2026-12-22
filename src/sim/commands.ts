@@ -1,6 +1,7 @@
 import { MOVER_TYPES, type MoverKey } from './movers';
 import type { Command, CommandResult } from './protocol';
-import { BUILDING, LAND_USE, type Building, type BuildingKind } from './settlements';
+import { BUILDING, LAND_USE, type Building } from './settlements';
+import { BUILDING_TYPES, freeSlot, makeBuilding } from './buildings';
 import type { Simulation } from './sim';
 import { hexDistance } from './hex';
 import { B, BIOMES, T } from './terrain';
@@ -9,16 +10,6 @@ import { B, BIOMES, T } from './terrain';
 // hexes whose drawing changed (plus whether the building/road lists changed), so the renderer
 // re-bakes only what it must. The UI never edits the world directly.
 
-/** Which building slots clash (they overlap on screen). Slot 0 takes the whole hex. */
-const SLOT_CONFLICTS: readonly (readonly number[])[] = [
-  [1, 2, 3, 4, 5], [0, 3, 5], [0, 4, 5], [0, 1], [0, 2], [0, 1, 2],
-];
-const SLOTS_FOR: Record<BuildingKind, readonly number[]> = {
-  [BUILDING.HOUSE_SMALL]: [3, 4, 5],
-  [BUILDING.HOUSE]: [1, 2],
-  [BUILDING.HOUSE_LARGE]: [0],
-  [BUILDING.WINDMILL]: [0],
-};
 
 const ok = (dirty: number[], lists = false): CommandResult => ({ ok: true, dirty, lists });
 const no = (reason: string): CommandResult => ({ ok: false, reason });
@@ -53,21 +44,23 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       const why = buildable(sim, i);
       if (why) return no(why);
       const here = buildingsOn(sim, i);
-      const big = cmd.building === BUILDING.HOUSE_LARGE || cmd.building === BUILDING.WINDMILL;
-      if (big && here.length) return no('That hex already has buildings. Demolish them first.');
-      if (!big && here.some((b) => b.kind === BUILDING.WINDMILL || b.kind === BUILDING.HOUSE_LARGE)) return no('That hex is full.');
-      const taken = new Set(here.map((b) => b.slot));
-      const slot = SLOTS_FOR[cmd.building].find((s) => !taken.has(s) && !SLOT_CONFLICTS[s].some((c) => taken.has(c)));
-      if (slot === undefined) return no('No room left on that hex.');
-      // Belong to the nearest settlement within 4 hexes, if any.
-      let settlement = -1, best = 5;
+      const type = BUILDING_TYPES[cmd.building];
+      if (!type) return no('Unknown building.');
+      const slot = freeSlot(here, cmd.building);
+      if (slot === undefined) return no(here.length ? 'No room left on that hex for that building.' : 'That building does not fit here.');
+      // Belong to the nearest settlement within 8 hexes (workers come from there), if any.
+      let settlement = -1, best = 9;
       for (const st of w.settlements) {
         const d = hexDistance(w.col(st.center), w.row(st.center), w.col(i), w.row(i));
         if (d < best) { best = d; settlement = st.id; }
       }
-      w.buildings.push({ kind: cmd.building, hex: i, slot, variant: (sim.tick + i * 7) % 16, settlement });
-      w.landUse[i] = cmd.building === BUILDING.WINDMILL ? LAND_USE.WINDMILL : LAND_USE.HOUSING;
+      // New houses start empty; people move in over time (economy.ts).
+      w.buildings.push(makeBuilding(w.nextBuildingId++, cmd.building, i, slot, (sim.tick + i * 7) % 16, settlement, 0));
+      w.landUse[i] = cmd.building === BUILDING.WINDMILL ? LAND_USE.WINDMILL
+        : type.industry !== 'none' ? LAND_USE.INDUSTRY
+        : cmd.building === BUILDING.ROW_HOUSE ? LAND_USE.URBAN : (w.landUse[i] === LAND_USE.URBAN ? LAND_USE.URBAN : LAND_USE.HOUSING);
       w.forest[i] = 0;
+      w.cattle[i] = 0;
       return ok([i], true);
     }
     case 'demolish': {
@@ -75,8 +68,9 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       w.buildings = w.buildings.filter((b) => b.hex !== i);
       const had = before !== w.buildings.length;
       const use = w.landUse[i];
-      if (!had && use !== LAND_USE.WHEAT && use !== LAND_USE.GREENS && use !== LAND_USE.PLAZA) return no('Nothing to demolish there.');
+      if (!had && use === LAND_USE.NONE) return no('Nothing to demolish there.');
       w.landUse[i] = LAND_USE.NONE;
+      w.cattle[i] = 0;
       return ok([i], had);
     }
     case 'road': {
@@ -130,6 +124,17 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       if (w.landUse[i] !== LAND_USE.NONE) return no('Something is already using that hex.');
       if (w.fertility[i] < 0.2) return no('The soil is too poor to farm.');
       w.landUse[i] = cmd.crop === 'wheat' ? LAND_USE.WHEAT : LAND_USE.GREENS;
+      w.forest[i] = 0;
+      return ok([i]);
+    }
+    case 'cattle': {
+      if (t !== T.FLAT && t !== T.HILLS) return no('Cattle need flat land or hills.');
+      if (w.landUse[i] !== LAND_USE.NONE && w.landUse[i] !== LAND_USE.PASTURE) return no('Something is already using that hex.');
+      const b = w.biome[i];
+      if (b === B.GLACIER || b === B.HOT_DESERT || b === B.WETLAND) return no(`Cattle can't graze in ${BIOMES[b].name.toLowerCase()}.`);
+      if (w.cattle[i] >= 8) return no('That pasture is full.');
+      w.landUse[i] = LAND_USE.PASTURE;
+      w.cattle[i] = Math.min(8, w.cattle[i] + 2);
       w.forest[i] = 0;
       return ok([i]);
     }

@@ -58,8 +58,9 @@ button.active { background: #3a3220; border-color: var(--accent); color: var(--a
 figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px; background: #121c28; border: 1px solid var(--line); border-radius: 4px; min-width: 96px; }
 figcaption { font-size: 11px; color: var(--muted); text-align: center; max-width: 120px; }
 canvas.pixel { image-rendering: pixelated; }
-@media (max-width: 1100px) {
+@media (max-width: 1600px) {
   .res-name { display: none; }
+  .resources { gap: 12px; }
 }
 @media (max-width: 760px) {
   .res-name { display: none; }
@@ -74,8 +75,8 @@ canvas.pixel { image-rendering: pixelated; }
 #tools-menu h4, #devtools h4 { font-size: 12px; color: var(--accent); margin: 10px 0 6px; letter-spacing: 0.04em; text-transform: uppercase; }
 .tool-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .hidden { display: none !important; }
-#mover-panel {
-  position: fixed; z-index: 4; left: 12px; top: 56px; width: 260px;
+#mover-panel, #building-panel {
+  position: fixed; z-index: 4; left: 12px; top: 56px; width: 280px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
 }
 .panel-head { display: flex; align-items: center; gap: 10px; }
@@ -95,3 +96,9 @@ canvas.pixel { image-rendering: pixelated; }
 .dev-row input[type=number] { grid-column: 2 / 4; font: inherit; background: #1c2a3c; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; }
 .dev-row output { font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); }
 #devtools button { margin-top: 8px; }
+
+#building-panel { top: auto; bottom: 56px; }
+.panel-body p { font-size: 12px; color: var(--muted); }
+
+button, .res { white-space: nowrap; }
+.res-val { font-variant-numeric: tabular-nums; }

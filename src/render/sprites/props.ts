@@ -195,95 +195,229 @@ function boulder(seed: number, ore: string | null = null): Prop {
 }
 
 // ---- Buildings ---------------------------------------------------------------------
+// An older, weathered medieval look: dull straw thatch, worn tile, shingle and stone roofs with
+// moss; wattle-and-daub walls with dark timber framing and braces, stone and plank walls; small
+// shuttered windows; upper floors that jut out over the street on bigger houses.
 const ROOFS = [
-  ['#7e2e22', '#9a3a2a', '#b44c36', '#c8664a'], // red tile
-  ['#7a5e32', '#96743e', '#ae8a4c', '#c4a060'], // thatch
-  ['#3e4652', '#4e5866', '#5f6b7a', '#75818f'], // slate
-  ['#3c5430', '#4b673c', '#5c7c4a', '#71935c'], // green (moss shingle)
+  ['#54402a', '#6e5634', '#867040', '#9c844e'], // old thatch
+  ['#4e2a20', '#683626', '#804432', '#94553e'], // worn clay tile
+  ['#3e3226', '#54442f', '#68563c', '#7c6849'], // wooden shingle
+  ['#36383e', '#45484f', '#555960', '#686c73'], // stone slate
 ].map((r) => r.map(rgb));
 const WALLS = [
-  { wall: rgb('#d8c79c'), shade: rgb('#b9a47a'), timber: rgb('#5a3a22') }, // plaster + timber
-  { wall: rgb('#a8a090'), shade: rgb('#8a8274'), timber: rgb('#6a6458') }, // stone
+  { wall: rgb('#bba67e'), shade: rgb('#988460'), timber: rgb('#3a2616'), kind: 'daub' as const },
+  { wall: rgb('#857d70'), shade: rgb('#6a6358'), timber: rgb('#4e483f'), kind: 'stone' as const },
+  { wall: rgb('#6a4e34'), shade: rgb('#523c28'), timber: rgb('#3a2a1a'), kind: 'plank' as const },
 ];
-const WINDOW = rgb('#9ec4dc'), WINDOW_DARK = rgb('#4a6a80'), DOOR = rgb('#4a2e1c'), STONE = rgb('#7a756c');
+const WINDOW_DARK = rgb('#26262c'), WINDOW_LIT = rgb('#c8a050'), SHUTTER = rgb('#4e3a24'), DOOR = rgb('#3a2618'), STONE = rgb('#6e695f');
+const MOSS = rgb('#5a6a34');
 
-/** House sizes: front width, roof depth, wall height. */
-const HOUSE_DIMS = [{ W: 9, D: 4, H: 4 }, { W: 12, D: 5, H: 5 }, { W: 17, D: 6, H: 6 }];
+/** House sizes: front width, roof depth, ground-floor height, upper floor (jetty) height. */
+const HOUSE_DIMS = [{ W: 9, D: 5, H: 4, U: 0 }, { W: 12, D: 6, H: 4, U: 3 }, { W: 17, D: 7, H: 5, U: 3 }];
+
+function weather(p: Pix, x0: number, y0: number, w: number, h: number, seed: number) {
+  for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
+    if (!p.opaque(x, y) || hash2(x, y, seed) > 0.12) continue;
+    const o = (y * p.w + x) * 4, d = p.img.data;
+    d[o] *= 0.86; d[o + 1] *= 0.86; d[o + 2] *= 0.86;
+  }
+}
+
+/** Front wall band with framing, windows and (optionally) a door. */
+function wallBand(p: Pix, x0: number, y0: number, W: number, H: number, S: number, walls: typeof WALLS[number], seed: number, door: boolean) {
+  for (let y = y0; y < y0 + H; y++) {
+    for (let x = x0; x < x0 + W; x++) {
+      let c = walls.wall;
+      if (walls.kind === 'stone' && ((y - y0) % 2 === 0 ? x % 3 === 0 : (x + 1) % 3 === 0)) c = walls.shade;
+      if (walls.kind === 'plank' && x % 2 === 0) c = walls.shade;
+      p.set(x, y, c);
+    }
+    for (let x = x0 + W; x < x0 + W + S; x++) p.set(x, y, walls.shade);
+  }
+  if (walls.kind === 'daub') {
+    // Timber frame: top beam, corner and middle posts, and diagonal braces.
+    for (let x = x0; x < x0 + W; x++) p.set(x, y0, walls.timber);
+    const mid = x0 + Math.floor(W / 2);
+    for (const x of [x0, x0 + W - 1, mid]) for (let y = y0; y < y0 + H; y++) p.set(x, y, walls.timber);
+    if (H >= 4) { p.line(x0 + 1, y0 + H - 1, x0 + 3, y0 + 1, walls.timber); p.line(x0 + W - 2, y0 + H - 1, x0 + W - 4, y0 + 1, walls.timber); }
+  }
+  // Small shuttered windows; some glow warmly.
+  const wy = y0 + 1 + (H >= 5 ? 1 : 0);
+  const slots = W >= 15 ? [x0 + 3, x0 + 7, x0 + W - 5] : W >= 11 ? [x0 + 2, x0 + W - 3] : [x0 + W - 3];
+  slots.forEach((wx, k) => {
+    if (door && Math.abs(wx - (x0 + Math.floor(W / 2))) < 2) return;
+    p.set(wx, wy, hash2(seed, k, 3) < 0.25 ? WINDOW_LIT : WINDOW_DARK);
+    p.set(wx, wy + 1, WINDOW_DARK);
+    p.set(wx - 1, wy, SHUTTER); p.set(wx + 1, wy, SHUTTER);
+  });
+  if (door) {
+    const dx = x0 + Math.floor(W / 2) - (W >= 11 ? 1 : 0);
+    p.rect(dx, y0 + H - 3, 2, 3, DOOR);
+    p.set(dx, y0 + H - 3, walls.wall === WALLS[0].wall ? walls.timber : walls.shade);
+  }
+}
 
 /**
- * A house in 3/4 view: roof slope facing the viewer (or a gable end, for `gable`), front wall
- * with timber framing, windows and a door, and a shaded side wall on the right.
+ * A house in 3/4 view. Ridge roofs face the viewer; gable houses show a steep triangular end.
+ * Bigger houses get an upper floor that juts out one pixel over the ground floor.
  */
 export function house(size: 0 | 1 | 2, variant: number): Prop {
-  const { W, D, H } = HOUSE_DIMS[size];
+  const { W, D, H, U } = HOUSE_DIMS[size];
   const roof = ROOFS[(variant >> 1) % ROOFS.length];
-  const walls = WALLS[(variant >> 3) % 2 === 1 && size > 0 ? 1 : 0];
+  const walls = WALLS[size === 0 ? (variant >> 3) % 3 === 2 ? 2 : 0 : (variant >> 3) % 3];
   const gable = size < 2 && (variant & 1) === 1;
   const chimney = (variant & 4) !== 0 || size === 2;
-  const S = size === 0 ? 2 : 3; // visible side-wall depth
-  const top = 3; // room for chimney
-  const peak = gable ? Math.ceil(W / 2) : D;
-  const w = W + S + 4, h = top + peak + H + 2;
+  const S = size === 0 ? 2 : 3;
+  const jut = U > 0 ? 1 : 0;
+  const top = 3;
+  const peak = gable ? Math.ceil(W / 2) + 1 : D;
+  const w = W + S + 4 + jut * 2, h = top + peak + U + H + 2;
   const p = new Pix(w, h);
-  const x0 = 1, wallTop = top + peak; // front wall spans x0+1 .. x0+W
+  const x0 = 1 + jut; // ground floor starts here; the upper floor starts at x0 - jut
+  const ux0 = x0 - jut, uW = W + jut * 2;
+  const roofTop = top, wallTop = top + peak;
 
   if (!gable) {
-    // Roof slope: rows of tiles, lighter at the ridge, overhanging the walls by 1 px.
+    const sag = (variant & 2) && size > 0 ? Math.floor(uW / 2) : -1;
     for (let r = 0; r < D; r++) {
-      for (let x = x0; x <= x0 + W + S + 1; x++) {
-        const onSide = x > x0 + W + 1;
-        let tone = r === 0 ? 3 : r % 2 === 1 ? 2 : 1;
-        if (onSide) tone = Math.max(0, tone - 2);
-        if (x === x0) tone = Math.min(3, tone + 1);
-        p.set(x, top + r, roof[tone]);
+      for (let x = ux0 - 1; x <= ux0 + uW + S; x++) {
+        let tone = r === 0 ? 3 : r === D - 1 ? 0 : (r % 2 === 1 ? 2 : 1);
+        if (x > ux0 + uW) tone = Math.max(0, tone - 2);
+        if (x === ux0 - 1) tone = Math.min(3, tone + 1);
+        const y = roofTop + r + (r === 0 && Math.abs(x - ux0 - sag) < 3 && sag >= 0 ? 1 : 0);
+        p.set(x, y, roof[tone]);
+        if (r > 0 && hash2(x, r, variant + 40) > 0.9) p.set(x, roofTop + r, MOSS);
       }
+      // Ragged thatch eave.
+      if (roof === ROOFS[0] && r === D - 1) for (let x = ux0 - 1; x <= ux0 + uW + S; x++) if (hash2(x, 9, variant) > 0.5) p.set(x, roofTop + r + 1, roof[0]);
     }
   } else {
-    // Gable end facing the viewer, roof plane receding on the right.
-    const cx = x0 + (W + 1) / 2;
+    const cx = ux0 + uW / 2 - 0.5;
     for (let r = 0; r < peak; r++) {
-      const hw = ((r + 1) / peak) * ((W + 2) / 2);
-      for (let x = Math.round(cx - hw); x <= Math.round(cx + hw); x++) {
-        const edge = x <= Math.round(cx - hw) + 1 || x >= Math.round(cx + hw) - 1;
-        if (edge) p.set(x, top + r, roof[x < cx ? 3 : 1]);
-        else p.set(x, top + r, r === peak - 1 ? walls.timber : walls.wall);
+      const hw = ((r + 1) / peak) * ((uW + 2) / 2);
+      const xl = Math.round(cx - hw), xr = Math.round(cx + hw);
+      for (let x = xl; x <= xr; x++) {
+        const edge = x <= xl + 1 || x >= xr - 1;
+        p.set(x, roofTop + r, edge ? roof[x < cx ? 3 : 1] : r === peak - 1 ? walls.timber : walls.wall);
       }
-      for (let x = Math.round(cx + hw) + 1; x <= x0 + W + S + 1; x++) p.set(x, top + r, roof[(r & 1) ? 1 : 0]);
+      for (let x = xr + 1; x <= ux0 + uW + S; x++) p.set(x, roofTop + r, roof[(r & 1) ? 1 : 0]);
+      if (hash2(r, 3, variant) > 0.7) p.set(xr + 2, roofTop + r, MOSS);
     }
-    p.set(cx, top + Math.floor(peak * 0.6), WINDOW_DARK);
+    p.set(Math.round(cx), roofTop + Math.floor(peak * 0.6), WINDOW_DARK);
   }
   if (chimney) {
-    const cxm = x0 + Math.round(W * 0.7);
-    p.rect(cxm, top - 2, 2, 3, STONE);
-    p.set(cxm, top - 2, rgb('#5a5650'));
+    const cxm = ux0 + Math.round(uW * 0.72);
+    p.rect(cxm, roofTop - 2, 2, 3, STONE);
+    p.set(cxm, roofTop - 2, rgb('#4e4a44'));
   }
-  // Front wall.
-  for (let y = wallTop; y < wallTop + H; y++) for (let x = x0 + 1; x <= x0 + W; x++) p.set(x, y, walls.wall);
-  // Side wall (shaded, facing away from the sun).
-  for (let y = wallTop; y < wallTop + H; y++) for (let x = x0 + W + 1; x <= x0 + W + S; x++) p.set(x, y, walls.shade);
-  // Timber framing on plaster houses.
-  if (walls === WALLS[0]) {
-    for (let x = x0 + 1; x <= x0 + W; x++) p.set(x, wallTop, walls.timber);
-    for (const x of [x0 + 1, x0 + W, x0 + Math.ceil(W / 2)]) for (let y = wallTop; y < wallTop + H; y++) p.set(x, y, walls.timber);
+  // Upper floor (jetty) over the ground floor, with a dark beam between them.
+  if (U > 0) {
+    wallBand(p, ux0, wallTop, uW, U, S, walls, variant + 7, false);
+    for (let x = ux0; x < ux0 + uW + S; x++) p.set(x, wallTop + U - 1, walls.timber);
   }
+  wallBand(p, x0, wallTop + U, W, H, S, walls, variant, true);
   // Stone footing.
-  for (let x = x0 + 1; x <= x0 + W + S; x++) p.set(x, wallTop + H - 1, x > x0 + W ? shadeOf(STONE, 0.8) : STONE);
-  // Door and windows.
-  const doorX = x0 + Math.ceil(W / 2) - (size === 0 ? 1 : 2);
-  p.rect(doorX, wallTop + H - 3, 2, 3, DOOR);
-  if (H >= 5) {
-    const wy = wallTop + 1;
-    for (const wx of size === 2 ? [x0 + 3, x0 + 7, x0 + W - 5] : [x0 + 3, x0 + W - 3]) {
-      if (Math.abs(wx - doorX) < 2) continue;
-      p.rect(wx, wy + 1, 2, 2, WINDOW);
-      p.set(wx, wy + 1, WINDOW_DARK);
-    }
-  } else {
-    p.rect(x0 + 2, wallTop + 1, 1, 1, WINDOW);
-    p.rect(x0 + W - 1, wallTop + 1, 1, 1, WINDOW);
-  }
-  p.outline('#211810', 200);
+  for (let x = x0; x < x0 + W + S; x++) p.set(x, wallTop + U + H - 1, x >= x0 + W ? shadeOf(STONE, 0.8) : STONE);
+  weather(p, 0, 0, w, h, variant + 99);
+  p.outline('#1a120c', 210);
   return makeProp(p.canvas(), Math.floor(x0 + (W + S) / 2), h - 2);
+}
+
+/** A narrow terraced town house: tall, steep gable, jettied upper floor. Rows of them line streets. */
+export function rowHouse(variant: number): Prop {
+  const W = 6, H = 4, U = 3, S = 1;
+  const roof = ROOFS[(variant >> 1) % ROOFS.length];
+  const walls = WALLS[variant % 3];
+  const peak = 5;
+  const top = 2;
+  const w = W + S + 4, h = top + peak + U + H + 2;
+  const p = new Pix(w, h);
+  const x0 = 2, ux0 = 1, uW = W + 2;
+  const cx = ux0 + uW / 2 - 0.5;
+  for (let r = 0; r < peak; r++) {
+    const hw = ((r + 1) / peak) * ((uW + 1) / 2);
+    const xl = Math.round(cx - hw), xr = Math.round(cx + hw);
+    for (let x = xl; x <= xr; x++) {
+      const edge = x <= xl || x >= xr;
+      p.set(x, top + r, edge ? roof[x < cx ? 3 : 1] : walls.wall);
+    }
+  }
+  p.set(Math.round(cx), top + 3, WINDOW_DARK);
+  if (variant & 4) { p.rect(ux0 + uW - 2, top, 1, 3, STONE); }
+  wallBand(p, ux0, top + peak, uW, U, S, walls, variant + 5, false);
+  for (let x = ux0; x < ux0 + uW + S; x++) p.set(x, top + peak + U - 1, walls.timber);
+  wallBand(p, x0, top + peak + U, W, H, S, walls, variant, true);
+  for (let x = x0; x < x0 + W + S; x++) p.set(x, top + peak + U + H - 1, STONE);
+  weather(p, 0, 0, w, h, variant + 77);
+  p.outline('#1a120c', 210);
+  return makeProp(p.canvas(), Math.floor(x0 + W / 2), h - 2);
+}
+
+/** Sawmill: a long plank shed with an open front, a big saw blade, and a pile of logs. */
+export function sawmill(variant: number): Prop {
+  const w = 24, h = 18;
+  const p = new Pix(w, h);
+  const roof = ROOFS[2];
+  for (let r = 0; r < 5; r++) for (let x = 1; x <= 17; x++) p.set(x, 3 + r, roof[r === 0 ? 3 : r % 2 ? 2 : 1]);
+  for (let r = 0; r < 5; r++) for (let x = 18; x <= 20; x++) p.set(x, 3 + r, roof[0]);
+  // Plank walls with an open bay.
+  for (let y = 8; y <= 14; y++) for (let x = 2; x <= 16; x++) p.set(x, y, x % 2 ? WALLS[2].wall : WALLS[2].shade);
+  for (let y = 8; y <= 14; y++) for (let x = 17; x <= 19; x++) p.set(x, y, WALLS[2].shade);
+  p.rect(6, 10, 7, 5, '#1e1812'); // open bay
+  // Saw blade.
+  for (let a = 0; a < 20; a++) p.set(9 + Math.cos((a / 20) * Math.PI * 2) * 2.2, 12 + Math.sin((a / 20) * Math.PI * 2) * 2.2, '#a8acb0');
+  p.set(9, 12, '#6a6e72');
+  // Log pile beside the shed: stacked log ends.
+  const logEnd = rgb('#c8a46a'), bark = rgb('#5a3e24');
+  for (const [lx, ly] of [[19, 15], [21, 15], [20, 13], [22, 13], [21, 11]]) { p.set(lx, ly, logEnd); p.set(lx + 1, ly, bark); p.set(lx, ly + 1, bark); }
+  if (variant & 1) p.rect(3, 15, 4, 1, '#7a5a36'); // a plank on the ground
+  weather(p, 0, 0, w, h, 501 + variant);
+  p.outline('#1a120c', 210);
+  return makeProp(p.canvas(), 11, h - 2);
+}
+
+/** Woodcutter camp: a small log cabin, a chopping block with an axe, and stacked logs. */
+export function woodcutterCamp(variant: number): Prop {
+  const w = 20, h = 15;
+  const p = new Pix(w, h);
+  const roof = ROOFS[variant % 2 ? 2 : 0];
+  for (let r = 0; r < 4; r++) for (let x = 1; x <= 11; x++) p.set(x, 2 + r, roof[r === 0 ? 3 : r % 2 ? 2 : 1]);
+  // Log-cabin walls: alternating log courses.
+  for (let y = 6; y <= 11; y++) for (let x = 2; x <= 10; x++) p.set(x, y, y % 2 ? rgb('#6e4e30') : rgb('#5a3e24'));
+  p.rect(5, 9, 2, 3, DOOR);
+  // Chopping block and axe.
+  p.rect(14, 10, 2, 2, '#7a5a36'); p.set(14, 10, '#c8a46a');
+  p.line(15, 9, 17, 7, '#5a3e24'); p.set(17, 7, '#a8acb0'); p.set(17, 8, '#a8acb0');
+  // Stacked logs.
+  for (const [lx, ly] of [[12, 12], [14, 12], [16, 12], [13, 11]]) { p.set(lx, ly, '#c8a46a'); p.set(lx + 1, ly, '#5a3e24'); }
+  p.outline('#1a120c', 210);
+  return makeProp(p.canvas(), 7, h - 2);
+}
+
+/** A cow, facing right: two coat patterns. */
+export function cow(variant: number): Prop {
+  const w = 9, h = 7;
+  const p = new Pix(w, h);
+  const coat = variant % 2 ? rgb('#7a4e2e') : rgb('#e8e2d6');
+  const patch = variant % 2 ? rgb('#5a361e') : rgb('#2a2622');
+  for (let y = 1; y <= 3; y++) for (let x = 1; x <= 6; x++) p.set(x, y, (hash2(x, y, variant + 5) > 0.6) ? patch : coat);
+  p.rect(6, 0, 2, 3, coat); p.set(7, 1, '#1a1410'); p.set(8, 2, '#d8a8a0'); p.set(6, 0, '#e8e0cc');
+  for (const lx of [1, 2, 5, 6]) { p.set(lx, 4, coat); p.set(lx, 5, '#2a2018'); }
+  p.set(0, 1, patch);
+  p.outline('#1a140e', 150);
+  return makeProp(p.canvas(), 4, 5);
+}
+
+/** A raft of lashed logs floating downstream. */
+export function logRaftSprite(): Canvas {
+  const w = 13, h = 6;
+  const p = new Pix(w, h);
+  for (let r = 0; r < 4; r++) {
+    for (let x = 1; x <= 10; x++) p.set(x + (r % 2), 1 + r, x === 1 ? rgb('#c8a46a') : (r % 2 ? rgb('#6e4e30') : rgb('#5a3e24')));
+  }
+  p.set(5, 1, '#3a2616'); p.set(5, 4, '#3a2616');
+  p.outline('#1a140e', 160);
+  return p.canvas();
 }
 
 /** Windmill tower (the sails are drawn live, see windmillSails). Hub position is returned. */
@@ -399,6 +533,11 @@ export interface PropAtlas {
   ore: Record<'copper' | 'iron' | 'gold', Prop[]>;
   /** house[size][variant] for 16 variants. */
   house: Prop[][];
+  rowHouse: Prop[];
+  sawmill: Prop[];
+  woodcutter: Prop[];
+  cows: [Prop, Prop][];
+  raft: [Canvas, Canvas];
   windmill: (Prop & { hubX: number; hubY: number })[];
   sails: Canvas[];
   people: Prop[];
@@ -437,6 +576,11 @@ export function buildPropAtlas(): PropAtlas {
       gold: range(2).map((k) => boulder(1300 + k, '#f2cf3c')),
     },
     house: [0, 1, 2].map((s) => range(16).map((v) => house(s as 0 | 1 | 2, v))),
+    rowHouse: range(16).map((v) => rowHouse(v)),
+    sawmill: range(2).map((v) => sawmill(v)),
+    woodcutter: range(2).map((v) => woodcutterCamp(v)),
+    cows: range(2).map((v) => { const c = cow(v); return [c, mirrored(c)]; }),
+    raft: (() => { const r = logRaftSprite(); const f = newCanvas(r.width, r.height); const x = ctx2d(f); x.translate(r.width, 0); x.scale(-1, 1); x.drawImage(r, 0, 0); return [r, f]; })(),
     windmill: range(4).map((v) => windmillTower(v * 3)),
     sails: windmillSails(),
     people: range(8).map((v) => person(v)),

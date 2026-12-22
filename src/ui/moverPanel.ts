@@ -1,12 +1,20 @@
 import { MOVER_KEYS, MOVER_TYPES } from '../sim/movers';
-import { RESOURCES, RESOURCE_INFO } from '../sim/resources';
+import { CARGO_KEYS, CARGO_NAMES } from '../sim/resources';
 import { MOVER_STRIDE, MS } from '../sim/sim';
 import type { PropAtlas } from '../render/sprites/props';
 import type { Atlas } from '../render/sprites/tiles';
 
-/** Panel for one clicked mover: type, health, crew, cargo capacity and contents, destination. */
+const TASK_TEXT = ['Travelling', 'Running an errand', 'Felling trees', 'Hauling logs', 'Floating to a sawmill'];
+
+/** Find a mover's offset in a snapshot by its stable id, or -1. */
+export function moverOffset(data: Float32Array, id: number): number {
+  for (let o = 0; o < data.length; o += MOVER_STRIDE) if (data[o + MS.ID] === id) return o;
+  return -1;
+}
+
+/** Panel for one clicked mover: type, health, crew, cargo capacity and contents, task, destination. */
 export class MoverPanel {
-  index = -1;
+  id = -1;
   private body: HTMLElement;
   private title: HTMLElement;
   private icon: HTMLCanvasElement;
@@ -28,12 +36,16 @@ export class MoverPanel {
     root.append(head, this.body);
   }
 
-  open(index: number, data: Float32Array) {
-    this.index = index;
+  open(id: number, data: Float32Array) {
+    const o = moverOffset(data, id);
+    if (o < 0) return;
+    this.id = id;
     this.root.classList.remove('hidden');
-    const key = MOVER_KEYS[data[index * MOVER_STRIDE + MS.TYPE]];
-    const src = key === 'cart' ? this.props.carts[index % this.props.carts.length][0].sprite
-      : key === 'trader' ? this.props.traders[index % this.props.traders.length].sprite
+    const key = MOVER_KEYS[data[o + MS.TYPE]];
+    const src = key === 'cart' ? this.props.carts[id % this.props.carts.length][0].sprite
+      : key === 'trader' ? this.props.traders[id % this.props.traders.length].sprite
+      : key === 'person' ? this.props.people[id % this.props.people.length].sprite
+      : key === 'logRaft' ? this.props.raft[0]
       : this.atlas.movers[key]?.[0];
     if (src) {
       this.icon.width = src.width * 3; this.icon.height = src.height * 3;
@@ -45,31 +57,32 @@ export class MoverPanel {
   }
 
   close() {
-    this.index = -1;
+    this.id = -1;
     this.root.classList.add('hidden');
   }
 
-  /** Refresh from the latest sim snapshot. */
+  /** Refresh from the latest sim snapshot. Closes if the mover is gone (it went inside a building). */
   update(data: Float32Array) {
-    if (this.index < 0) return;
-    const o = this.index * MOVER_STRIDE;
-    if (o >= data.length) { this.close(); return; }
+    if (this.id < 0) return;
+    const o = moverOffset(data, this.id);
+    if (o < 0) { this.title.textContent = 'Arrived'; this.body.innerHTML = '<p>It went inside a building.</p>'; return; }
     const type = MOVER_TYPES[MOVER_KEYS[data[o + MS.TYPE]]];
-    this.title.textContent = `${type.name} #${this.index}`;
+    this.title.textContent = `${type.name} #${this.id}`;
     const used = data[o + MS.USED], cap = data[o + MS.CAPACITY];
     const hp = data[o + MS.HEALTH], maxHp = data[o + MS.MAX_HEALTH];
     const dest = data[o + MS.DEST], at = data[o + MS.AT];
     const w = this.mapW();
-    const cargoRows = RESOURCES.map((r, j) => ({ r, v: data[o + MS.CARGO + j] })).filter((x) => x.v > 0);
+    const cargoRows = CARGO_KEYS.map((r, j) => ({ r, v: data[o + MS.CARGO + j] })).filter((x) => x.v > 0);
     const bar = (v: number, max: number, cls: string) =>
       `<div class="bar ${cls}"><span style="width:${Math.round((100 * v) / Math.max(1, max))}%"></span></div>`;
     this.body.innerHTML = `
       <dl>
+        <dt>Doing</dt><dd>${TASK_TEXT[data[o + MS.TASK]] ?? 'Travelling'}</dd>
         <dt>Health</dt><dd>${Math.round(hp)} / ${maxHp}${bar(hp, maxHp, 'hp')}</dd>
-        <dt>Crew</dt><dd>${data[o + MS.CREW]} needed</dd>
-        <dt>Cargo</dt><dd>${used} / ${cap} CU${bar(used, cap, 'cargo')}</dd>
-        <dt>Carrying</dt><dd>${cargoRows.length ? cargoRows.map((x) => `${RESOURCE_INFO[x.r].name} ${x.v}`).join(', ') : 'Nothing yet'}</dd>
-        <dt>Heading to</dt><dd>${dest === at ? 'Waiting' : `hex (${dest % w}, ${(dest / w) | 0})`}</dd>
+        <dt>Crew</dt><dd>${data[o + MS.CREW] ? `${data[o + MS.CREW]} needed` : 'None'}</dd>
+        <dt>Cargo</dt><dd>${Math.round(used)} / ${cap} CU${bar(used, cap, 'cargo')}</dd>
+        <dt>Carrying</dt><dd>${cargoRows.length ? cargoRows.map((x) => `${CARGO_NAMES[x.r]} ${Math.round(x.v)}`).join(', ') : 'Nothing yet'}</dd>
+        <dt>Heading to</dt><dd>${dest === at ? 'Here' : `hex (${dest % w}, ${(dest / w) | 0})`}</dd>
       </dl>`;
   }
 }

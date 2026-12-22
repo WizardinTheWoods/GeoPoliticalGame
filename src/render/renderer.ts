@@ -5,7 +5,8 @@ import { T } from '../sim/terrain';
 import type { Camera } from './camera';
 import { GroundContext, bakeGround, hexRangeFor, overviewRGB } from './ground';
 import { HEX_H, HEX_W, ROW_H, hexX, hexY } from './hexgeom';
-import { drawProps } from './scatter';
+import { SLOTS, buildingProp, drawProps } from './scatter';
+import { hash2 } from '../sim/rng';
 import { ctx2d, newCanvas, type Canvas } from './sprites/pixel';
 import type { PropAtlas } from './sprites/props';
 import type { Atlas } from './sprites/tiles';
@@ -89,8 +90,31 @@ export class MapRenderer {
 
   /** Where each mover was drawn last frame: [worldX, worldY, moverIndex] triples, for clicking. */
   moverHits: number[] = [];
-  /** Mover index to highlight (the one whose panel is open), or -1. */
+  /** Mover id to highlight (the one whose panel is open), or -1. */
   selectedMover = -1;
+  /** Building id to highlight, or -1. */
+  selectedBuilding = -1;
+
+  /** World position (ground anchor) of a building. */
+  buildingAnchor(b: { hex: number; slot: number }): [number, number] {
+    const col = b.hex % this.view.w, row = (b.hex / this.view.w) | 0;
+    const [ox, oy] = SLOTS[b.slot];
+    return [Math.round(hexX(col, row) + HEX_W / 2 + ox), Math.round(hexY(row) + HEX_H / 2 + oy)];
+  }
+
+  /** The building whose sprite covers a world point (front-most first), or -1 (returns its id). */
+  buildingAt(wx: number, wy: number): number {
+    let best = -1, bestY = -Infinity;
+    for (const b of this.view.buildings) {
+      const [x, y] = this.buildingAnchor(b);
+      if (Math.abs(x - wx) > 24 || wy > y + 3 || wy < y - 32) continue;
+      const p = buildingProp(this.props, b.kind, b.variant);
+      const left = x - p.ax, top = y - p.ay;
+      if (wx < left || wx >= left + p.sprite.width || wy < top || wy >= top + p.sprite.height) continue;
+      if (y > bestY) { bestY = y; best = b.id; }
+    }
+    return best;
+  }
 
   setFertilityOverlay(on: boolean) {
     this.fertilityOverlay = on;
@@ -203,6 +227,15 @@ export class MapRenderer {
     if (!stats.overview) {
       if (this.showGrid && cam.zoom >= 0.7) this.drawGrid(ctx, vx0, vy0, vx1, vy1);
       this.drawSails(ctx, now, vx0, vy0, vx1, vy1);
+      this.drawCattle(ctx, now, vx0, vy0, vx1, vy1);
+      if (this.selectedBuilding >= 0) {
+        const b = this.view.buildings.find((x) => x.id === this.selectedBuilding);
+        if (b) {
+          const [x, y] = this.buildingAnchor(b);
+          ctx.strokeStyle = '#ffd75e'; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.ellipse(x, y, 11, 5, 0, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
     }
     if (movers) this.drawMovers(ctx, movers, now, cam.zoom);
     if (this.hover >= 0 && !stats.overview) {
@@ -231,6 +264,31 @@ export class MapRenderer {
     }
   }
 
+  /** Cows graze on pasture hexes: each wanders a little around its spot, flipping to face its way. */
+  private drawCattle(ctx: CanvasRenderingContext2D, now: number, x0: number, y0: number, x1: number, y1: number) {
+    const v = this.view;
+    const { r0, r1, c0, c1 } = hexRangeFor(x0, y0, x1 - x0, y1 - y0, v, 0);
+    ctx.globalAlpha = 1;
+    for (let row = r0; row <= r1; row++) for (let col = c0; col <= c1; col++) {
+      const i = row * v.w + col;
+      const n = v.cattle[i];
+      if (!n) continue;
+      const cx = hexX(col, row) + HEX_W / 2, cy = hexY(row) + HEX_H / 2;
+      for (let k = 0; k < n; k++) {
+        const phase = hash2(i, k, 41) * 6.28, speed = 0.00025 + hash2(i, k, 42) * 0.0002;
+        const bx = cx + (hash2(i, k, 43) - 0.5) * 18, by = cy + (hash2(i, k, 44) - 0.5) * 12;
+        const t = now * speed + phase;
+        const x = Math.round(bx + Math.sin(t) * 3), y = Math.round(by + Math.sin(t * 0.7) * 1.5);
+        const facingLeft = Math.cos(t) < 0;
+        const prop = this.props.cows[(i + k) % this.props.cows.length][facingLeft ? 1 : 0];
+        ctx.globalAlpha = RENDER_TUNABLES.shadowAlpha;
+        ctx.drawImage(prop.shadow, x - prop.ax + prop.sx, y - prop.ay + prop.sy);
+        ctx.globalAlpha = 1;
+        ctx.drawImage(prop.sprite, x - prop.ax, y - prop.ay);
+      }
+    }
+  }
+
   private drawMovers(ctx: CanvasRenderingContext2D, f: MoverFrame, now: number, zoom: number) {
     const { w } = this.view;
     const centre = (i: number): [number, number] => {
@@ -252,7 +310,7 @@ export class MapRenderer {
     list.sort((a, b) => a.y - b.y);
     for (const { x, y, k, left } of list) {
       const key = MOVER_KEYS[f.data[k + MS.TYPE]];
-      const id = k / MOVER_STRIDE;
+      const id = f.data[k + MS.ID];
       hits.push(x, y - 4 * boost, id);
       if (id === this.selectedMover) {
         ctx.strokeStyle = '#ffd75e';
@@ -261,8 +319,9 @@ export class MapRenderer {
         ctx.ellipse(x, y, 9 * boost, 4 * boost, 0, 0, Math.PI * 2);
         ctx.stroke();
       }
-      if (key === 'trader' || key === 'cart') {
+      if (key === 'trader' || key === 'cart' || key === 'person') {
         const prop = key === 'trader' ? this.props.traders[id % this.props.traders.length]
+          : key === 'person' ? this.props.people[id % this.props.people.length]
           : this.props.carts[id % this.props.carts.length][left ? 1 : 0];
         const sw = prop.sprite.width * boost, sh = prop.sprite.height * boost;
         const dx = Math.round(x - prop.ax * boost), dy = Math.round(y - prop.ay * boost);
@@ -271,7 +330,7 @@ export class MapRenderer {
         ctx.globalAlpha = 1;
         ctx.drawImage(prop.sprite, dx, dy, sw, sh);
       } else {
-        const sprites = this.atlas.movers[key];
+        const sprites = key === 'logRaft' ? this.props.raft : this.atlas.movers[key];
         if (!sprites) continue;
         const img = left ? sprites[1] : sprites[0];
         const dw = img.width * boost, dh = img.height * boost;

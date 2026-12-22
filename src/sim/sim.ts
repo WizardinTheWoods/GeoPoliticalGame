@@ -1,13 +1,14 @@
 import { generateWorld } from './mapgen';
-import { LandType, MOVER_KEYS, MOVER_TYPES, Mover, type MoverType } from './movers';
+import { LandType, MOVER_KEYS, MOVER_TYPES, Mover, TASK_CODES, type MoverType } from './movers';
 import { PathFinder } from './path';
 import type { Command, CommandResult } from './protocol';
 import { applyCreative } from './commands';
+import { Economy } from './economy';
 import { SIM_TUNABLES } from './tunables';
 import type { MapGenOptions } from './mapgen';
-import { RESOURCES, START_STOCK, type Stockpile } from './resources';
+import { CARGO_KEYS, START_STOCK, type Stockpile } from './resources';
 import { stream, type Rng } from './rng';
-import { LAND_USE } from './settlements';
+import { BUILT_USES, LAND_USE } from './settlements';
 import { opposite } from './hex';
 import { B, T, isFresh } from './terrain';
 import { labelComponents, type Components, type World } from './world';
@@ -16,8 +17,8 @@ import { labelComponents, type Components, type World } from './world';
 export const DEFAULT_TICK_MS = 10;
 export const CANAL_COST: Partial<Stockpile> = { wood: 5, food: 15 };
 /** Layout of one mover in the snapshot sent to the renderer (Float32Array, MOVER_STRIDE floats each). */
-export const MS = { TYPE: 0, AT: 1, NEXT: 2, PROGRESS: 3, SPEED: 4, USED: 5, CAPACITY: 6, HEALTH: 7, MAX_HEALTH: 8, CREW: 9, CARGO: 10, DEST: 15 } as const;
-export const MOVER_STRIDE = 16;
+export const MS = { TYPE: 0, AT: 1, NEXT: 2, PROGRESS: 3, SPEED: 4, USED: 5, CAPACITY: 6, HEALTH: 7, MAX_HEALTH: 8, CREW: 9, CARGO: 10, DEST: 16, ID: 17, TASK: 18 } as const;
+export const MOVER_STRIDE = 19;
 
 /**
  * The whole game state, advanced one fixed tick at a time by step(). Contains no DOM and no
@@ -32,6 +33,12 @@ export class Simulation {
   dt: number;
   stock: Stockpile = { ...START_STOCK };
   tick = 0;
+  private nextMoverId = 0;
+  readonly economy: Economy;
+  /** Bumped by every successful command; caches keyed on world contents compare against it. */
+  worldVersion = 0;
+  /** Hexes changed by systems (felled or regrown trees) since the host last drained them. */
+  private dirty = new Set<number>();
   /** Bumped whenever hexes change, so cached reachability is rebuilt. */
   private mapVersion = 0;
   private reach = new Map<MoverType, { version: number; comps: Components }>();
@@ -43,6 +50,7 @@ export class Simulation {
     this.world = generateWorld(seed, w, h, gen);
     this.rng = stream(seed, 'sim');
     this.paths = new PathFinder(this.world);
+    this.economy = new Economy(this);
     this.spawnDemoMovers();
   }
 
@@ -65,8 +73,30 @@ export class Simulation {
 
   spawnMover(type: MoverType, at: number): Mover { return this.spawn(type, at); }
 
+  removeMovers(list: Mover[]) {
+    const gone = new Set(list);
+    for (let k = this.movers.length - 1; k >= 0; k--) if (gone.has(this.movers[k])) this.movers.splice(k, 1);
+  }
+
+  /** A* path for a mover type between two hexes (respecting its terrain, costs and edge rules). */
+  landPath(type: MoverType, from: number, to: number): number[] | null {
+    if (from === to) return [from];
+    return this.paths.find(from, to, (i) => type.canEnter(this.world, i), (i) => type.enterCost(this.world, i),
+      (i, d, j) => type.canStep(this.world, i, d, j), type.minCost);
+  }
+
+  markDirty(i: number) { this.dirty.add(i); }
+
+  /** Hexes changed by systems since the last call (the host sends them to the renderer). */
+  drainDirty(): number[] {
+    if (!this.dirty.size) return [];
+    const out = [...this.dirty];
+    this.dirty.clear();
+    return out;
+  }
+
   private spawn(type: MoverType, at: number): Mover {
-    const m = new Mover(this.movers.length, type, at);
+    const m = new Mover(this.nextMoverId++, type, at);
     this.movers.push(m);
     return m;
   }
@@ -99,7 +129,7 @@ export class Simulation {
    */
   private routeIdle() {
     for (const m of this.movers) {
-      if (m.moving) continue;
+      if (m.moving || m.task || m.type === MOVER_TYPES.person || m.type === MOVER_TYPES.logRaft) continue;
       const comps = this.reachable(m.type);
       const here = comps.label[m.at];
       const area = comps.cells[here];
@@ -123,10 +153,13 @@ export class Simulation {
     this.tick++;
     this.routeIdle();
     for (const m of this.movers) m.advance(this.dt);
+    this.economy.step();
   }
 
   apply(cmd: Command): CommandResult {
-    return applyCreative(this, cmd);
+    const res = applyCreative(this, cmd);
+    if (res.ok) this.worldVersion++;
+    return res;
   }
 
   digCanal(i: number): CommandResult {
@@ -135,8 +168,7 @@ export class Simulation {
     const t = w.terrain[i];
     if (t !== T.FLAT && t !== T.HILLS) return { ok: false, reason: 'Canals can only be dug on flat land or hills.' };
     if (w.biome[i] === B.GLACIER) return { ok: false, reason: 'Canals cannot be dug through glacier ice.' };
-    const use = w.landUse[i];
-    if (use === LAND_USE.HOUSING || use === LAND_USE.PLAZA || use === LAND_USE.WINDMILL) {
+    if (BUILT_USES.has(w.landUse[i])) {
       return { ok: false, reason: 'Canals cannot be dug through buildings.' };
     }
     if (!w.hasFreshNeighbor(i)) return { ok: false, reason: 'A canal must connect to fresh water (river, lake or canal).' };
@@ -188,7 +220,9 @@ export class Simulation {
       out[o + MS.HEALTH] = m.health;
       out[o + MS.MAX_HEALTH] = m.type.maxHealth;
       out[o + MS.CREW] = m.type.crew;
-      RESOURCES.forEach((r, j) => { out[o + MS.CARGO + j] = m.cargo[r] ?? 0; });
+      CARGO_KEYS.forEach((r, j) => { out[o + MS.CARGO + j] = m.cargo[r] ?? 0; });
+      out[o + MS.ID] = m.id;
+      out[o + MS.TASK] = m.task ? TASK_CODES[m.task.kind] : 0;
       out[o + MS.DEST] = m.path.length ? m.path[m.path.length - 1] : m.at;
     });
     return out;

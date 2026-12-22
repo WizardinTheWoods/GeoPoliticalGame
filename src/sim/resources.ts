@@ -6,6 +6,11 @@ export const RESOURCES = ['wood', 'gold', 'copper', 'iron', 'food'] as const; //
 export type ResourceKey = (typeof RESOURCES)[number];
 export type Stockpile = Record<ResourceKey, number>;
 
+/** Everything a mover can carry: the resources plus raw logs (felled timber on its way to a sawmill). */
+export const CARGO_KEYS = [...RESOURCES, 'logs'] as const;
+export type CargoKey = (typeof CARGO_KEYS)[number];
+export const CARGO_NAMES: Record<CargoKey, string> = { wood: 'Wood', gold: 'Gold', copper: 'Copper', iron: 'Iron', food: 'Food', logs: 'Logs' };
+
 export const RESOURCE_INFO: Record<ResourceKey, { name: string; source: string }> = {
   wood: { name: 'Wood', source: 'forest cover' },
   gold: { name: 'Gold', source: 'gold deposits (mountains, foothills, rare in desert)' },

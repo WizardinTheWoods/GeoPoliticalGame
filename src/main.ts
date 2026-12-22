@@ -14,6 +14,7 @@ import { buildGallery } from './ui/gallery';
 import { SPEEDS, TopBar, type Tool } from './ui/topbar';
 import { buildToolsMenu, markActiveTool, toolById } from './ui/tools';
 import { MoverPanel } from './ui/moverPanel';
+import { BuildingPanel } from './ui/buildingPanel';
 import { buildDevTools } from './ui/devtools';
 import { RENDER_TUNABLES } from './render/tunables';
 
@@ -67,6 +68,11 @@ const moverPanel = new MoverPanel(document.getElementById('mover-panel')!, atlas
   if (renderer) renderer.selectedMover = -1;
 });
 
+const buildingPanel = new BuildingPanel(document.getElementById('building-panel')!, propAtlas, () => view, () => {
+  buildingPanel.close();
+  if (renderer) renderer.selectedBuilding = -1;
+});
+
 const applyGrid = () => { if (renderer) renderer.showGrid = gridOn || tool !== 'inspect'; };
 const topbar = new TopBar(document.getElementById('topbar')!, {
   onTool: (t) => {
@@ -91,6 +97,7 @@ function onSimMessage(m: FromWorker) {
       renderer = new MapRenderer(view, atlas, propAtlas);
       applyGrid();
       moverPanel.close();
+      buildingPanel.close();
       if (topbar.fertility) renderer.setFertilityOverlay(true);
       // Open on the first town (settlements are ordered best site first), else near the centre.
       const town = view.settlements.find((st) => st.tier === 2) ?? view.settlements[0];
@@ -105,11 +112,12 @@ function onSimMessage(m: FromWorker) {
     case 'tick':
       movers = { data: m.movers, receivedAt: performance.now() };
       lastTick = m;
-      topbar.setStock(m.stock);
+      topbar.setStock(m.stock, m.rates, m.population);
       moverPanel.update(m.movers);
+      buildingPanel.update(m.buildings);
       break;
     case 'hexes':
-      if (view?.apply(m)) renderer?.listsChanged();
+      if (view?.apply(m)) { renderer?.listsChanged(); buildingPanel.update(lastTick?.buildings ?? null); }
       renderer?.markDirty(m.idx);
       updateInfo();
       break;
@@ -201,10 +209,14 @@ canvas.addEventListener('pointerup', () => {
     if (def) {
       const i = hexUnderMouse();
       if (i >= 0) send({ type: 'cmd', cmd: def.command(i) });
-    } else if (movers) {
-      // Inspect: click a boat, cart or trader to see its cargo.
-      const m = renderer.moverAt(wx, wy, 10 / Math.min(1, cam.zoom));
-      if (m >= 0) { moverPanel.open(m, movers.data); renderer.selectedMover = m; }
+    } else {
+      // Inspect: click a mover (boat, cart, trader, person) for its cargo, else a building for its stats.
+      const m = movers ? renderer.moverAt(wx, wy, 10 / Math.min(1, cam.zoom)) : -1;
+      if (m >= 0 && movers) { moverPanel.open(m, movers.data); renderer.selectedMover = m; }
+      else {
+        const b = renderer.buildingAt(wx, wy);
+        if (b >= 0) { buildingPanel.open(b, lastTick?.buildings ?? null); renderer.selectedBuilding = b; }
+      }
     }
   }
   drag = null;
