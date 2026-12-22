@@ -1,0 +1,130 @@
+import type { ResourceKey } from './resources';
+import { BIOMES, T, TERRAIN, WATER, isLand, type WaterKind } from './terrain';
+import type { World } from './world';
+
+/**
+ * A mover is any entity that travels hex to hex: traders, boats, later settlers, armies,
+ * wagons and trains. Every mover type has health and a cargo capacity in CU (see resources.ts).
+ * Subclasses only decide where a mover may go and what each hex costs to enter.
+ *
+ * Movers are plain data advanced by the movement system in Simulation.step(). They never run
+ * their own timers or loops (see docs/ARCHITECTURE.md, "one clock").
+ */
+export abstract class MoverType {
+  constructor(
+    readonly key: string,
+    readonly name: string,
+    readonly maxHealth: number,
+    /** Cargo capacity in CU. */
+    readonly cargoCapacity: number,
+    /** Hexes per second on cost-1 terrain at full health. */
+    readonly speed: number,
+  ) {}
+  abstract canEnter(world: World, i: number): boolean;
+  /** Cost of entering hex i, >= 1. Time to cross a hex = cost / speed. */
+  enterCost(_world: World, _i: number): number { return 1; }
+  /** May the mover step from i to neighbour j (direction d)? For edge rules such as canal channels. */
+  canStep(_world: World, _i: number, _d: number, _j: number): boolean { return true; }
+}
+
+export class BoatType extends MoverType {
+  constructor(key: string, name: string, maxHealth: number, cargoCapacity: number, speed: number, readonly waters: readonly WaterKind[]) {
+    super(key, name, maxHealth, cargoCapacity, speed);
+  }
+  canEnter(world: World, i: number): boolean {
+    return this.waters.includes(world.waterKind(i));
+  }
+  canStep(world: World, i: number, d: number, j: number): boolean {
+    return world.waterStepOk(i, d, j);
+  }
+}
+
+/** Walks over land. Can ford rivers and canals (slowly). Mountains and glaciers are impassable. */
+export class LandType extends MoverType {
+  static readonly FORD_COST = 3;
+  canEnter(world: World, i: number): boolean {
+    const t = world.terrain[i];
+    if (t === T.RIVER || t === T.CANAL) return true;
+    return isLand(t) && t !== T.MOUNTAIN && Number.isFinite(BIOMES[world.biome[i]].moveCost);
+  }
+  enterCost(world: World, i: number): number {
+    const t = world.terrain[i];
+    if (world.waterKind(i) !== WATER.NONE) return LandType.FORD_COST;
+    return Math.max(1, BIOMES[world.biome[i]].moveCost * TERRAIN[t].moveMult);
+  }
+}
+
+/** Capacities: traders carry a lot for a land unit; ships carry far more. */
+export const MOVER_TYPES = {
+  trader: new LandType('trader', 'Trader', 25, 40, 1.5),
+  riverBoat: new BoatType('riverBoat', 'River barge', 40, 120, 1.2, [WATER.FRESH]),
+  ship: new BoatType('ship', 'Cog', 100, 300, 2.0, [WATER.SALT]),
+} as const;
+export type MoverKey = keyof typeof MOVER_TYPES;
+export const MOVER_KEYS = Object.keys(MOVER_TYPES) as MoverKey[];
+
+/** Mover lifecycle. See the state diagram in docs/ARCHITECTURE.md. */
+export type MoverState = 'idle' | 'moving';
+
+export class Mover {
+  health: number;
+  readonly cargo: Partial<Record<ResourceKey, number>> = {};
+  path: number[] = [];
+  /** Cost of entering each path hex (parallel to path). */
+  private costs: number[] = [];
+  /** Index into path of the hex the mover is leaving. */
+  seg = 0;
+  /** 0..1 progress toward path[seg + 1]. */
+  progress = 0;
+
+  constructor(readonly id: number, readonly type: MoverType, public at: number) {
+    this.health = type.maxHealth;
+  }
+
+  get state(): MoverState { return this.seg < this.path.length - 1 ? 'moving' : 'idle'; }
+  get moving(): boolean { return this.state === 'moving'; }
+  get next(): number { return this.moving ? this.path[this.seg + 1] : this.at; }
+
+  get cargoUsed(): number {
+    let s = 0;
+    for (const v of Object.values(this.cargo)) s += v ?? 0;
+    return s;
+  }
+
+  /** Loads up to `amount` CU and returns how much fit. */
+  load(res: ResourceKey, amount: number): number {
+    const fit = Math.max(0, Math.min(amount, this.type.cargoCapacity - this.cargoUsed));
+    this.cargo[res] = (this.cargo[res] ?? 0) + fit;
+    return fit;
+  }
+
+  setPath(world: World, path: number[]) {
+    this.path = path;
+    this.costs = path.map((i) => this.type.enterCost(world, i));
+    this.seg = 0;
+    this.progress = 0;
+  }
+
+  /** Damaged movers slow down, to a minimum of half speed. */
+  get effectiveSpeed(): number {
+    return this.type.speed * (0.5 + 0.5 * (this.health / this.type.maxHealth));
+  }
+
+  /** Hexes per second along the current segment (speed / cost of the hex being entered). */
+  get segmentSpeed(): number {
+    return this.moving ? this.effectiveSpeed / this.costs[this.seg + 1] : 0;
+  }
+
+  /** Called once per tick by the movement system. */
+  advance(dt: number) {
+    while (dt > 0 && this.moving) {
+      const rate = this.segmentSpeed;
+      const need = (1 - this.progress) / rate;
+      if (need > dt) { this.progress += rate * dt; return; }
+      dt -= need;
+      this.progress = 0;
+      this.seg++;
+      this.at = this.path[this.seg];
+    }
+  }
+}

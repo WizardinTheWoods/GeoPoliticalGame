@@ -1,0 +1,125 @@
+import { RESOURCES, RESOURCE_INFO, type Stockpile } from '../sim/resources';
+import { makeSprite } from '../render/sprites/pixel';
+import { ICONS } from '../render/sprites/defs';
+import { parseZoomLevel } from './zoomLevel';
+
+export type Tool = 'inspect' | 'canal';
+export const SPEEDS = [0, 1, 2, 4] as const;
+
+export interface TopBarHandlers {
+  onTool(t: Tool): void;
+  onFertility(on: boolean): void;
+  onGallery(): void;
+  onZoomLevel(level: number): void;
+  onSpeed(speed: number): void;
+  onError(message: string): void;
+}
+
+/** Resource bar (wood, gold, copper, iron, food), speed, zoom level and tool buttons. */
+export class TopBar {
+  private values = new Map<string, HTMLElement>();
+  private toolButtons = new Map<Tool, HTMLButtonElement>();
+  private speedButtons = new Map<number, HTMLButtonElement>();
+  private fertBtn: HTMLButtonElement;
+  private zoomInput: HTMLInputElement;
+  fertility = false;
+  speed = 1;
+
+  constructor(root: HTMLElement, private h: TopBarHandlers) {
+    root.innerHTML = '';
+    const res = document.createElement('div');
+    res.className = 'resources';
+    for (const k of RESOURCES) {
+      const item = document.createElement('div');
+      item.className = 'res';
+      item.title = `${RESOURCE_INFO[k].name}: from ${RESOURCE_INFO[k].source}. Measured in CU (cargo units).`;
+      const icon = makeSprite(ICONS[k], 2);
+      icon.className = 'icon';
+      const label = document.createElement('span');
+      label.className = 'res-name';
+      label.textContent = RESOURCE_INFO[k].name;
+      const val = document.createElement('span');
+      val.className = 'res-val';
+      val.textContent = '–';
+      item.append(icon, label, val);
+      res.append(item);
+      this.values.set(k, val);
+    }
+
+    const tools = document.createElement('div');
+    tools.className = 'tools';
+    const group = () => { const g = document.createElement('div'); g.className = 'group'; tools.append(g); return g; };
+    const mk = (parent: HTMLElement, text: string, title: string, onClick: () => void) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.title = title;
+      b.onclick = onClick;
+      parent.append(b);
+      return b;
+    };
+
+    const speedGroup = group();
+    for (const sp of SPEEDS) {
+      this.speedButtons.set(sp, mk(speedGroup, sp === 0 ? '⏸' : `${sp}×`, sp === 0 ? 'Pause [Space]' : `Speed ${sp}× [${SPEEDS.indexOf(sp)}]`, () => this.setSpeed(sp)));
+    }
+
+    const zoomGroup = group();
+    const zl = document.createElement('label');
+    zl.className = 'zoom';
+    zl.htmlFor = 'zoom-level';
+    zl.textContent = 'Zoom';
+    this.zoomInput = document.createElement('input');
+    this.zoomInput.id = 'zoom-level';
+    this.zoomInput.type = 'text';
+    this.zoomInput.inputMode = 'numeric';
+    this.zoomInput.maxLength = 3;
+    this.zoomInput.title = 'Zoom level, a whole number from 1 (whole map) to 100 (closest). Press Enter to apply.';
+    const apply = () => {
+      const r = parseZoomLevel(this.zoomInput.value);
+      if (r.ok) { this.zoomInput.classList.remove('invalid'); h.onZoomLevel(r.level); this.zoomInput.blur(); }
+      else { this.zoomInput.classList.add('invalid'); h.onError(r.error); }
+    };
+    this.zoomInput.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // typing digits must not trigger game shortcuts
+      if (e.key === 'Enter') apply();
+      if (e.key === 'Escape') this.zoomInput.blur();
+    });
+    this.zoomInput.addEventListener('change', apply);
+    zoomGroup.append(zl, this.zoomInput);
+
+    const toolGroup = group();
+    this.toolButtons.set('inspect', mk(toolGroup, 'Inspect [Esc]', 'Hover or click hexes to inspect them', () => this.setTool('inspect')));
+    this.toolButtons.set('canal', mk(toolGroup, 'Dig canal [C]', 'Click flat land or hills next to fresh water (5 wood, 15 food)', () => this.setTool('canal')));
+    this.fertBtn = mk(toolGroup, 'Fertility [F]', 'Toggle the fertility overlay', () => this.toggleFertility());
+    mk(toolGroup, 'Sprites [G]', 'Show the sprite sheet', () => h.onGallery());
+    root.append(res, tools);
+    this.setTool('inspect');
+    this.setSpeed(1);
+  }
+
+  setTool(t: Tool) {
+    for (const [k, b] of this.toolButtons) b.classList.toggle('active', k === t);
+    this.h.onTool(t);
+  }
+
+  setSpeed(sp: number) {
+    this.speed = sp;
+    for (const [k, b] of this.speedButtons) b.classList.toggle('active', k === sp);
+    this.h.onSpeed(sp);
+  }
+
+  toggleFertility() {
+    this.fertility = !this.fertility;
+    this.fertBtn.classList.toggle('active', this.fertility);
+    this.h.onFertility(this.fertility);
+  }
+
+  /** Show the camera's current level unless the user is typing in the box. */
+  showZoomLevel(level: number) {
+    if (document.activeElement !== this.zoomInput) this.zoomInput.value = String(level);
+  }
+
+  setStock(s: Stockpile) {
+    for (const k of RESOURCES) this.values.get(k)!.textContent = Math.floor(s[k]).toLocaleString();
+  }
+}
