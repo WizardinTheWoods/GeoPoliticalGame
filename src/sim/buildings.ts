@@ -13,10 +13,11 @@ export const BUILDING = {
   ROW_HOUSE: 6,
   ANIMAL_SAWMILL: 7,
   BUTCHER: 8,
+  CORRAL: 9,
 } as const;
 export type BuildingKind = (typeof BUILDING)[keyof typeof BUILDING];
 
-export type Industry = 'none' | 'mill' | 'sawmill' | 'woodcutter' | 'butcher';
+export type Industry = 'none' | 'mill' | 'sawmill' | 'woodcutter' | 'butcher' | 'ranch';
 export type StoreKey = 'logs' | 'grain' | 'animals' | 'progress';
 
 export interface BuildingType {
@@ -50,6 +51,8 @@ export const BUILDING_TYPES: readonly BuildingType[] = [
   { name: 'Row house', residents: 5, jobs: 0, maxHealth: 70, industry: 'none', slots: [6, 7, 8, 9, 10, 11, 12, 13], storeCap: 0 },
   { name: 'Animal sawmill', residents: 0, jobs: 4, maxHealth: 90, industry: 'sawmill', slots: [0], storeCap: 300, sawRate: 2, timberYield: 0.5, draftAnimals: 2 },
   { name: 'Butcher', residents: 0, jobs: 2, maxHealth: 60, industry: 'butcher', slots: [1, 2], storeCap: 10 },
+  /** Ranchers work here: they drive the corral's herds to grass, pen and feed them, and bring oxen for new carts. Holds 25 head. */
+  { name: 'Corral', residents: 0, jobs: 2, maxHealth: 60, industry: 'ranch', slots: [0], storeCap: 100 },
 ];
 
 /**

@@ -75,7 +75,7 @@ canvas.pixel { image-rendering: pixelated; }
 #tools-menu h4, #devtools h4 { font-size: 12px; color: var(--accent); margin: 10px 0 6px; letter-spacing: 0.04em; text-transform: uppercase; }
 .tool-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .hidden { display: none !important; }
-#mover-panel, #building-panel {
+#mover-panel, #building-panel, #herd-panel {
   position: fixed; z-index: 4; left: 12px; top: 56px; width: 280px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
 }
@@ -102,3 +102,13 @@ canvas.pixel { image-rendering: pixelated; }
 
 button, .res { white-space: nowrap; }
 .res-val { font-variant-numeric: tabular-nums; }
+
+#herd-panel { top: 56px; left: auto; right: 12px; }
+#tip {
+  position: fixed; z-index: 10; pointer-events: none; max-width: 280px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: rgba(10, 16, 26, 0.96); border: 1px solid var(--accent); border-radius: 5px;
+  padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+#tip strong { color: var(--accent); font-size: 12px; }
+#tip span { color: var(--text); }

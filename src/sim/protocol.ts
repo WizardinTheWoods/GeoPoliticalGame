@@ -47,7 +47,6 @@ export interface WorldMessage {
   altitude: Float32Array;
   road: Uint8Array;
   landUse: Uint8Array;
-  cattle: Uint8Array;
   settlements: Settlement[];
   buildings: Building[];
   roads: Road[];
@@ -65,7 +64,6 @@ export interface HexUpdateMessage {
   canalLinks: Uint8Array;
   landUse: Uint8Array;
   road: Uint8Array;
-  cattle: Uint8Array;
   /** Present when the building or road lists changed. */
   buildings?: Building[];
   roads?: Road[];
@@ -81,6 +79,8 @@ export interface TickMessage {
   movers: Float32Array;
   /** Building state, BUILDING_STRIDE floats each (economy.ts snapshot). */
   buildings: Float32Array;
+  /** Herds, HERD_STRIDE floats each (herds.ts snapshot). */
+  herds: Float32Array;
   population: number;
   employed: number;
   /** Net change per sim-minute, per resource. */

@@ -6,6 +6,7 @@ import { LAND_USE } from './settlements';
 import type { Simulation } from './sim';
 import { BIOMES, T } from './terrain';
 import { SIM_TUNABLES } from './tunables';
+import { Herds } from './herds';
 
 // The economy runs on a CADENCE (every ECON_PERIOD_TICKS ticks, i.e. once per sim-second at
 // 10 ms ticks), never every tick, and its cost scales with buildings and movers, not map size.
@@ -14,8 +15,8 @@ import { SIM_TUNABLES } from './tunables';
 //   2. people     houses fill up slowly; everyone eats
 //   3. farming    wheat fields → grain at the nearest windmill → milled into food by its workers;
 //                 vegetable fields make food directly
-//   3b. livestock herds breed on pastures (the head count is the livestock resource); butchers
-//                 slaughter nearby cattle into food; animal sawmills take draft animals from herds
+//   3b. livestock herds (herds.ts): grazing, ranchers' drives, penning and feeding, breeding;
+//                 butchers and animal sawmills take cattle from the nearest herd
 //   4. timber     woodcutters walk to the forest, fell trees (forest thins, regrows later), carry
 //                 logs home; camps ship logs by river raft or ox cart; sawmill workers turn logs
 //                 into wood (water sawmills: fast, 90% yield; animal sawmills: slow, 50%, need oxen)
@@ -31,8 +32,6 @@ export const RATES = {
   grainPerWheatField: 6,
   millFoodPerWorker: 4,
   foodPerGreensField: 4,
-  /** Calves per cow per sim-minute on a pasture (herds stop growing at MAX_HERD). */
-  calvesPerCow: 0.05,
   /** Cattle a butcher worker slaughters per sim-minute, and the food each one gives. */
   butcherPerWorker: 0.5,
   foodPerCow: 12,
@@ -56,14 +55,21 @@ export class Economy {
   private visits: Visit[] = [];
   /** Hexes where trees were felled: when each next regrows one step, and how dense it was. */
   private regrow = new Map<number, { at: number; max: number }>();
-  private fieldCache: { version: number; greens: number[]; pastures: number[]; wheat: number[] } | null = null;
+  private fieldCache: { version: number; greens: number[]; wheat: number[] } | null = null;
+  /** Herds of cattle: grazing, penning, feeding, breeding, ranchers' drives (herds.ts). */
+  readonly herds: Herds;
   private byId = new Map<number, Building>();
   private byIdRef: Building[] | null = null;
   private byIdLen = -1;
   private produced: Record<ResourceKey, number> = { wood: 0, gold: 0, copper: 0, iron: 0, food: 0, livestock: 0 };
   stats: EconStats = { population: 0, employed: 0, rates: { wood: 0, gold: 0, copper: 0, iron: 0, food: 0, livestock: 0 } };
 
-  constructor(private readonly sim: Simulation) {}
+  constructor(private readonly sim: Simulation) {
+    this.herds = new Herds(sim);
+  }
+
+  /** Record a resource used up outside production (for the per-minute rates). */
+  consumed(r: ResourceKey, v: number) { this.produced[r] -= v; }
 
   building(id: number): Building | undefined {
     const list = this.sim.world.buildings;
@@ -83,16 +89,17 @@ export class Economy {
     const dtMin = (ECON_PERIOD_TICKS * sim.dt) / 60; // sim-minutes per economy step
     const scale = SIM_TUNABLES.productionScale;
     this.produced = { wood: 0, gold: 0, copper: 0, iron: 0, food: 0, livestock: 0 };
-    const herd0 = this.herdTotal();
+    const herd0 = this.herds.total();
     this.labour();
     this.people(dtMin);
     this.farming(dtMin * scale);
     this.timber(dtMin * scale);
-    this.livestock(dtMin * scale);
+    this.herds.step(dtMin);
+    this.butchers(dtMin * scale);
     this.errands();
     this.regrowth();
-    // Livestock is the head count on the map (plus draft animals working in buildings).
-    sim.stock.livestock = this.herdTotal();
+    // Livestock is exactly the sum of herd sizes (draft animals are a 'working' herd).
+    sim.stock.livestock = this.herds.total();
     this.produced.livestock = sim.stock.livestock - herd0;
     // Rates: smooth over about half a minute.
     const k = Math.min(1, dtMin * 2);
@@ -112,7 +119,7 @@ export class Economy {
       pools.set(b.settlement, (pools.get(b.settlement) ?? 0) + b.residents);
     }
     // Half of residents can work. Mills first (food), then woodcutters, then sawmills.
-    const order = { mill: 0, butcher: 1, woodcutter: 2, sawmill: 3, none: 9 } as const;
+    const order = { mill: 0, ranch: 1, butcher: 2, woodcutter: 3, sawmill: 4, none: 9 } as const;
     const jobs = w.buildings.filter((b) => BUILDING_TYPES[b.kind].jobs > 0)
       .sort((a, b) => order[BUILDING_TYPES[a.kind].industry] - order[BUILDING_TYPES[b.kind].industry] || a.id - b.id);
     const left = new Map<number, number>();
@@ -147,15 +154,14 @@ export class Economy {
   private fields() {
     const w = this.sim.world;
     if (this.fieldCache && this.fieldCache.version === this.sim.worldVersion) return this.fieldCache;
-    const greens: number[] = [], pastures: number[] = [], wheat: number[] = [];
+    const greens: number[] = [], wheat: number[] = [];
     // Rebuilt only when the world changes (a command), not per step.
     for (let i = 0; i < w.n; i++) {
       const u = w.landUse[i];
       if (u === LAND_USE.GREENS) greens.push(i);
       else if (u === LAND_USE.WHEAT) wheat.push(i);
-      if (w.cattle[i] > 0) pastures.push(i);
     }
-    this.fieldCache = { version: this.sim.worldVersion, greens, pastures, wheat };
+    this.fieldCache = { version: this.sim.worldVersion, greens, wheat };
     return this.fieldCache;
   }
 
@@ -163,10 +169,13 @@ export class Economy {
     const sim = this.sim, w = sim.world;
     const f = this.fields();
     const mills = w.buildings.filter((b) => b.kind === BUILDING.WINDMILL);
-    // Each wheat field sends grain to the nearest windmill within 4 hexes.
+    // Corrals with penned cattle take feed grain too.
+    const penned = new Set(w.herds.filter((h) => h.state === 'penned').map((h) => h.home));
+    const feeders = w.buildings.filter((b) => BUILDING_TYPES[b.kind].industry === 'ranch' && penned.has(b.id));
+    // Each wheat field sends grain to the nearest windmill or feeding corral within 4 hexes.
     for (const i of f.wheat) {
       let best: Building | null = null, bd = 5;
-      for (const m of mills) {
+      for (const m of [...feeders, ...mills]) {
         const d = hexDistance(w.col(m.hex), w.row(m.hex), w.col(i), w.row(i));
         if (d < bd) { bd = d; best = m; }
       }
@@ -180,45 +189,14 @@ export class Economy {
     this.gain('food', f.greens.length * RATES.foodPerGreensField * dt);
   }
 
-  private herdTotal(): number {
-    let n = 0;
-    for (const i of this.fields().pastures) n += this.sim.world.cattle[i];
-    for (const b of this.sim.world.buildings) n += b.store.animals ?? 0;
-    return n;
-  }
-
-  /** Take one cow from the pasture nearest `hex` (within `radius`). Returns false if there are none. */
-  private takeCow(hex: number, radius: number): boolean {
-    const w = this.sim.world;
-    let best = -1, bd = radius + 1;
-    for (const i of this.fields().pastures) {
-      if (w.cattle[i] === 0) continue;
-      const d = hexDistance(w.col(i), w.row(i), w.col(hex), w.row(hex));
-      if (d < bd || (d === bd && best >= 0 && i < best)) { bd = d; best = i; }
-    }
-    if (best < 0) return false;
-    w.cattle[best]--;
-    this.sim.markDirty(best);
-    return true;
-  }
-
-  // ---- Livestock: herds breed on pastures; butchers turn cattle into food ---------
-  private livestock(dt: number) {
-    const sim = this.sim, w = sim.world;
-    for (const i of this.fields().pastures) {
-      const c = w.cattle[i];
-      if (c < 2 || c >= MAX_HERD) continue;
-      // Expected calves this step; the fraction becomes a chance, so small herds still grow.
-      const expect = c * RATES.calvesPerCow * dt;
-      const born = Math.floor(expect) + (sim.rng() < expect % 1 ? 1 : 0);
-      if (born > 0) { w.cattle[i] = Math.min(MAX_HERD, c + born); sim.markDirty(i); }
-    }
-    for (const b of w.buildings) {
+  // ---- Butchers: take cattle from the nearest herd, 12 food each -----------------
+  private butchers(dt: number) {
+    for (const b of this.sim.world.buildings) {
       if (BUILDING_TYPES[b.kind].industry !== 'butcher' || b.workers === 0) continue;
-      // Carcasses in progress are tracked as a fraction in the store.
+      // A carcass part-way done is kept as a fraction (0..1) in the store.
       let due = (b.store.progress ?? 0) + b.workers * RATES.butcherPerWorker * dt;
-      while (due >= 1 && this.takeCow(b.hex, 5)) { due -= 1; this.gain('food', RATES.foodPerCow); }
-      b.store.progress = Math.min(due, 1); // a carcass part-way done (0..1)
+      while (due >= 1 && this.herds.take(b.hex, 6, 1) === 1) { due -= 1; this.gain('food', RATES.foodPerCow); }
+      b.store.progress = Math.min(due, 1);
     }
   }
 
@@ -237,7 +215,14 @@ export class Economy {
         // Animal-powered mills need their draft animals; they fetch them from nearby herds.
         let power = 1;
         if (type.draftAnimals) {
-          while ((b.store.animals ?? 0) < type.draftAnimals && this.takeCow(b.hex, 5)) b.store.animals = (b.store.animals ?? 0) + 1;
+          // Draft animals are a 'working' herd parked at the mill, taken from the nearest herd.
+          let team = this.herds.workingHerd(b);
+          const short = type.draftAnimals - (team?.size ?? 0);
+          if (short > 0) {
+            const got = this.herds.take(b.hex, 6, short);
+            if (got > 0) { if (team) team.size += got; else team = this.herds.add(got, b.hex, b.id, 'working'); }
+          }
+          b.store.animals = team?.size ?? 0;
           power = (b.store.animals ?? 0) / type.draftAnimals;
         }
         const sawn = Math.min(b.store.logs ?? 0, b.workers * (type.sawRate ?? 3) * power * dt);
@@ -396,12 +381,16 @@ export class Economy {
           m.cargo.logs = 0;
           m.task = null; // back to general traffic
         }
+      } else if (t.kind === 'drive') {
+        if (this.herds.arrive(m)) gone.push(m);
       } else if (t.kind === 'raft') {
         const mill = this.building(t.to);
         if (mill) mill.store.logs = Math.min(BUILDING_TYPES[mill.kind].storeCap, (mill.store.logs ?? 0) + (m.cargo.logs ?? 0));
         gone.push(m);
       }
     }
+    // Worn-out ox carts break down and are removed (their settlement will want a new one).
+    for (const m of sim.movers) if (m.type === MOVER_TYPES.cart && m.health <= 0 && !gone.includes(m)) gone.push(m);
     if (gone.length) sim.removeMovers(gone);
   }
 
@@ -436,8 +425,6 @@ export class Economy {
 }
 
 export const BUILDING_STRIDE = 8;
-/** Cattle a pasture hex can hold. */
-export const MAX_HERD = 8;
 export const CARGO_COUNT = CARGO_KEYS.length;
 
 /** Nearest hex within `radius` that has standing trees and nothing built on it, or -1. */

@@ -306,7 +306,6 @@ export function bakeGround(g: GroundContext, img: ImageData, ox: number, oy: num
             if (patchN + (grain - 0.5) * 0.06 > 1 - p.patchFreq * 0.55) col = p.patch[grain < 0.5 ? 0 : 1];
           }
           if (BIOMES[biome].arid && view.fertility[h] > 0.3) col = mix(col, GREENS[1], 0.45); // irrigated
-          if (use === LAND_USE.PASTURE && valueNoise(wx * 0.2, wy * 0.2, s + 31) > 0.7) col = mix(col, DIRT[1], 0.5); // trodden ground
           if (landform === T.HILLS) shade *= 0.97;
         }
         // Hill shading: brighter on slopes facing the sun (upper left).

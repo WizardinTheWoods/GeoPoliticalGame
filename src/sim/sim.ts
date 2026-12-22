@@ -115,7 +115,7 @@ export class Simulation {
     // Cargo starts empty: there is no economy to fill it yet.
     for (const s of towns) {
       this.spawn(MOVER_TYPES.trader, s.center);
-      if (s.tier >= 1) this.spawn(MOVER_TYPES.cart, s.center);
+      if (s.tier >= 1) this.spawn(MOVER_TYPES.cart, s.center).owner = s.id;
     }
     if (towns.length === 0) {
       const land = largest(this.reachable(MOVER_TYPES.trader))[0];
@@ -129,7 +129,7 @@ export class Simulation {
    */
   private routeIdle() {
     for (const m of this.movers) {
-      if (m.moving || m.task || m.type === MOVER_TYPES.person || m.type === MOVER_TYPES.logRaft) continue;
+      if (m.moving || m.task || m.type === MOVER_TYPES.person || m.type === MOVER_TYPES.logRaft || m.type === MOVER_TYPES.herd) continue;
       const comps = this.reachable(m.type);
       const here = comps.label[m.at];
       const area = comps.cells[here];
@@ -152,7 +152,7 @@ export class Simulation {
   step() {
     this.tick++;
     this.routeIdle();
-    for (const m of this.movers) m.advance(this.dt);
+    for (const m of this.movers) this.economy.herds.wear(m, m.advance(this.dt));
     this.economy.step();
   }
 

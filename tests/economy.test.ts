@@ -18,7 +18,7 @@ describe('buildings and population', () => {
     expect(houses.every((b) => b.residents > 0 && b.inside === b.residents)).toBe(true);
     for (const k of [BUILDING.SAWMILL, BUILDING.WOODCUTTER, BUILDING.ROW_HOUSE]) expect(w.buildings.some((b) => b.kind === k)).toBe(true);
     expect(w.landUse.some((u) => u === LAND_USE.URBAN)).toBe(true);
-    expect(w.cattle.some((c) => c > 0)).toBe(true);
+    expect(w.herds.length).toBeGreaterThan(0);
   });
   it('fill jobs from settlement residents (at most half of them)', () => {
     const sim = new Simulation(1337, 192, 128);

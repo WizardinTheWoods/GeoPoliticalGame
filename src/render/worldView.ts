@@ -18,7 +18,6 @@ export class WorldView {
   readonly altitude: Float32Array;
   readonly road: Uint8Array;
   readonly landUse: Uint8Array;
-  readonly cattle: Uint8Array;
   readonly settlements: WorldMessage['settlements'];
   buildings: WorldMessage['buildings'];
   roads: WorldMessage['roads'];
@@ -29,7 +28,7 @@ export class WorldView {
     this.terrain = m.terrain; this.ground = m.ground; this.biome = m.biome; this.temperature = m.temperature;
     this.fertility = m.fertility;
     this.forest = m.forest; this.deposit = m.deposit; this.canalLinks = m.canalLinks;
-    this.altitude = m.altitude; this.road = m.road; this.landUse = m.landUse; this.cattle = m.cattle;
+    this.altitude = m.altitude; this.road = m.road; this.landUse = m.landUse;
     this.settlements = m.settlements; this.buildings = m.buildings; this.roads = m.roads;
     this.nbr = buildNeighbors(m.w, m.h);
   }
@@ -45,7 +44,6 @@ export class WorldView {
       this.canalLinks[i] = u.canalLinks[k];
       this.landUse[i] = u.landUse[k];
       this.road[i] = u.road[k];
-      this.cattle[i] = u.cattle[k];
     });
     if (u.buildings) this.buildings = u.buildings;
     if (u.roads) this.roads = u.roads;

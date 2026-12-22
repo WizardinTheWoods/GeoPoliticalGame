@@ -26,6 +26,7 @@ export function buildingProp(a: PropAtlas, kind: number, variant: number): Prop 
     case BUILDING.SAWMILL: return a.sawmill[variant % a.sawmill.length];
     case BUILDING.ANIMAL_SAWMILL: return a.animalSawmill[variant % a.animalSawmill.length];
     case BUILDING.BUTCHER: return a.butcher[variant % a.butcher.length];
+    case BUILDING.CORRAL: return a.corral[variant % a.corral.length];
     case BUILDING.WOODCUTTER: return a.woodcutter[variant % a.woodcutter.length];
     case BUILDING.ROW_HOUSE: return a.rowHouse[variant % a.rowHouse.length];
     default: return a.house[kind][variant % 16];

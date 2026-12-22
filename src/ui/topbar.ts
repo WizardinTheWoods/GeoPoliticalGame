@@ -38,7 +38,7 @@ export class TopBar {
     for (const k of RESOURCES) {
       const item = document.createElement('div');
       item.className = 'res';
-      item.title = `${RESOURCE_INFO[k].name}: from ${RESOURCE_INFO[k].source}. Measured in CU (cargo units).`;
+      item.dataset.tip = `${RESOURCE_INFO[k].name}\nFrom ${RESOURCE_INFO[k].source}.\nMeasured in CU (cargo units). The rate is the net change per minute.`;
       const icon = makeSprite(ICONS[k], 2);
       icon.className = 'icon';
       const label = document.createElement('span');
@@ -54,7 +54,7 @@ export class TopBar {
 
     const pop = document.createElement('div');
     pop.className = 'res';
-    pop.title = 'People living in houses';
+    pop.dataset.tip = 'People\nEveryone living in houses. Half of them can work.';
     const popName = document.createElement('span');
     popName.className = 'res-name';
     popName.textContent = 'People';
@@ -69,7 +69,7 @@ export class TopBar {
     const mk = (parent: HTMLElement, text: string, title: string, onClick: () => void) => {
       const b = document.createElement('button');
       b.textContent = text;
-      b.title = title;
+      b.dataset.tip = title;
       b.onclick = onClick;
       parent.append(b);
       return b;
@@ -77,7 +77,7 @@ export class TopBar {
 
     const speedGroup = group();
     for (const sp of SPEEDS) {
-      this.speedButtons.set(sp, mk(speedGroup, sp === 0 ? '⏸' : `${sp}×`, sp === 0 ? 'Pause [Space]' : `Speed ${sp}× [${SPEEDS.indexOf(sp)}]`, () => this.setSpeed(sp)));
+      this.speedButtons.set(sp, mk(speedGroup, sp === 0 ? '⏸' : `${sp}×`, sp === 0 ? 'Pause\nKey: Space' : `Speed ${sp}×\nKey: ${SPEEDS.indexOf(sp)}`, () => this.setSpeed(sp)));
     }
 
     const zoomGroup = group();
@@ -90,7 +90,7 @@ export class TopBar {
     this.zoomInput.type = 'text';
     this.zoomInput.inputMode = 'numeric';
     this.zoomInput.maxLength = 3;
-    this.zoomInput.title = 'Zoom level, a whole number from 1 (whole map) to 100 (closest). Press Enter to apply.';
+    this.zoomInput.dataset.tip = 'Zoom level\nA whole number from 1 (whole map) to 100 (closest). Press Enter to apply.';
     const apply = () => {
       const r = parseZoomLevel(this.zoomInput.value);
       if (r.ok) { this.zoomInput.classList.remove('invalid'); h.onZoomLevel(r.level); this.zoomInput.blur(); }
@@ -105,12 +105,12 @@ export class TopBar {
     zoomGroup.append(zl, this.zoomInput);
 
     const toolGroup = group();
-    this.inspectBtn = mk(toolGroup, 'Inspect [Esc]', 'Hover hexes; click boats, carts and traders to see their cargo', () => this.setTool('inspect'));
-    this.toolsBtn = mk(toolGroup, 'Tools [T]', 'Creative tools: build, roads, trees, fields, canals, spawn movers', () => h.onToolsMenu());
+    this.inspectBtn = mk(toolGroup, 'Inspect [Esc]', 'Inspect\nHover anything to name it; click a mover, herd or building for its details.\nKey: Esc', () => this.setTool('inspect'));
+    this.toolsBtn = mk(toolGroup, 'Tools [T]', 'Creative tools\nBuild, roads, trees, fields, canals, herds, movers. Press again to put the tool away.\nKey: T', () => h.onToolsMenu());
     this.toolsBtn.id = 'tools-button';
-    this.fertBtn = mk(toolGroup, 'Fertility [F]', 'Toggle the fertility overlay', () => this.toggleFertility());
-    mk(toolGroup, 'Sprites [G]', 'Show the sprite sheet', () => h.onGallery());
-    mk(toolGroup, 'Dev [`]', 'Developer tools: tune constants, regenerate the world', () => h.onDev());
+    this.fertBtn = mk(toolGroup, 'Fertility [F]', 'Fertility overlay\nRed is barren, green is fertile.\nKey: F', () => this.toggleFertility());
+    mk(toolGroup, 'Sprites [G]', 'Sprite sheet\nEvery sprite in the game.\nKey: G', () => h.onGallery());
+    mk(toolGroup, 'Dev [`]', 'Developer tools\nTune constants live and regenerate the world.\nKey: `', () => h.onDev());
     root.append(res, tools);
     this.setTool('inspect');
     this.setSpeed(1);

@@ -87,6 +87,7 @@ flowchart LR
 | `sim/mapgen.ts` | One-time world generation (elevation → landform → water → climate → biome → forest → deposits → fertility + altitude map → settlements). Each stage draws from its own named seed stream. | — (fills a `World`) | `noise`, `rng`, `terrain`, `world`, `settlements` |
 | `sim/settlements.ts` | One-time settlement placement: site scoring; towns (cobbled cores of row houses), villages, hamlets; fields, windmills, woodcutter camps, sawmills, cattle pastures; roads between settlements | — (fills `World` lists and `road`/`landUse`/`cattle`) | `hex`, `movers`, `path`, `rng`, `terrain`, `buildings` |
 | `sim/buildings.ts` | `BUILDING_TYPES` table (residents, jobs, health, industry, slots, storage; sawmills add saw rate, timber yield, draft animals, needs-river), `Building` instances (stable id, residents, inside, workers, health, store), slot rules | — | — |
+| `sim/herds.ts` | `Herds`: herd entities (size, hex, state, home), sparse grass map, grazing, ranchers' drives, penning and feeding, breeding and hunger, cart replacement, nearest-herd `take()`; herd snapshot | grass levels on grazed hexes | `sim/*` |
 | `sim/economy.ts` | `Economy`: arrivals of task movers (every tick) and the cadenced systems (every `ECON_PERIOD_TICKS`): labour, people, farming, timber, errands, regrowth, rates; building snapshot | visits in progress, regrowth queue, rates | `sim/*` |
 | `sim/terrain.ts` | **Tables**: landforms, water kinds, biomes (with the Azgaar matrix), deposits, `collectable()` | — | `resources` (types) |
 | `sim/movers.ts` | `MoverType` (Land/Boat) with `canEnter` / `enterCost` / `canStep` rules, `Mover` records (stable id, optional `task`), `MOVER_TYPES` table (person, trader, cart, barge, cog, log raft) | per-mover data | `terrain`, `resources`, `tunables` |
@@ -109,6 +110,8 @@ flowchart LR
 | `ui/topbar.ts` | Resource bar, speed, zoom box, Inspect / Tools / Fertility / Sprites / Dev buttons | button state | |
 | `ui/tools.ts` | Tool definitions (each maps a hex click to a `Command`) and the tools menu | — | `sim/protocol` types |
 | `ui/moverPanel.ts` | Panel for a clicked mover (by stable id): task, health, crew, cargo capacity and contents, destination; refreshed per snapshot | open mover id | |
+| `ui/herdPanel.ts` | Panel for a clicked herd: head count, state, corral, grass left | open herd id | |
+| `ui/tooltip.ts` | One CSS-styled tooltip: delegated `[data-tip]` hover tips for UI, plus `showTipAt` for naming what is under the cursor on the map | — | |
 | `ui/buildingPanel.ts` | Panel for a clicked building (by id): residents, people inside, workers, health, storage, what it does; refreshed from the building snapshot | open building id | |
 | `ui/devtools.ts` | Sliders for render and sim tunables, tick length, world regeneration | — | `render/tunables`, `sim/tunables` |
 | `render/tunables.ts` | `RENDER_TUNABLES`: frame-rate cap, wheel zoom step, shadow opacity, hill shading, border wobble, mover enlargement (`rebake` marks those baked into chunks) | the tunable values | — |
@@ -131,6 +134,8 @@ Breaking this direction is how a codebase rots, so treat it as a lint rule.
 | Settlements, buildings, roads | `World.settlements` / `buildings` / `roads` (plain lists) | `settlements.ts` once; creative commands | on generation / on command |
 | Building state (residents, inside, workers, health, store) | each `Building` | economy systems (cadence), errand arrivals | about once per sim-second |
 | Visits in progress, felled-hex regrowth queue, production rates | `Economy` | economy systems | about once per sim-second |
+| Herds (size, hex, state, home, hunger) | `World.herds` | `Herds` (cadence), drive arrivals, butchers, animal sawmills, Herd tool | about once per sim-second |
+| Grass on grazed hexes | `Herds.grass` (sparse map; untouched hexes are full) | `Herds` | about once per sim-second |
 | Reachability per mover type | `Simulation.reach` cache | rebuilt lazily when `mapVersion` changes | on command |
 | Canal dig order | `Simulation.canalSeq` (sparse map) | `digCanal` | on command |
 | Movers (position, path, progress, health, cargo, task) | `Simulation.movers` | movement system; economy (tasks, spawning, despawning) | every tick |
@@ -214,6 +219,10 @@ stateDiagram-v2
     [*] --> Pickup: free ox cart sent to a camp with ≥ 30 logs
     Pickup --> Deliver: loads logs
     Deliver --> [*]: logs into the sawmill's store; back to general traffic
+  }
+  state "drive" as D {
+    [*] --> Driving: rancher takes a herd (herd.state = driven, cattle ride as cargo)
+    Driving --> [*]: graze → grazing on fresh grass · pen → penned in the corral · cart → one ox becomes a new ox cart
   }
   state "raft" as R {
     [*] --> Float: camp beside a river whose flow passes a sawmill launches a raft
@@ -349,7 +358,8 @@ tick++
 2. movement  — every mover.advance(dt)
 3. economy   — arrivals of task movers (every tick, only movers that stopped)
                every ECON_PERIOD_TICKS (100 = 1 sim-second at 10 ms):
-               labour → people (eat, move in) → farming → timber → livestock → errands → regrowth → rates
+               labour → people (eat, move in) → farming → timber → herds (grass, drives, feeding,
+               breeding, cart replacement) → butchers → errands → regrowth → rates
 (planned, in this order) construction · research · equip/train · expansion · combat · supply
                          · promotion
 ```
@@ -372,7 +382,7 @@ tick++
 | `altitude` | f32 0..1 | **Persistent elevation map** (percentile-curved). Drives hill shading and snowlines now; mountain rendering, passes and drainage later. Not read per tick. |
 | `road` | u8 | 1 where a road runs; land movers pay half (a road over a river is a bridge) |
 | `landUse` | u8 | Settlement use: plaza, housing, wheat, greens, windmill, urban (cobbled town core), pasture, industry |
-| `cattle` | u8 | Cows grazing on the hex (up to 8). Herds breed; the total head count (plus draft animals in buildings) is the **livestock** resource. Butchers and animal sawmills take cattle from pastures within 5 hexes. Drawn live, wandering |
+
 | `flow` | i32 | Next hex downstream for river hexes (recorded in carve order), else −1. Log rafts follow it: one lookup per step, and it never gets stuck on the small uphill bumps rivers are allowed |
 | `nbr` | i32 × 6 | Neighbour indices (−1 off-map) |
 
@@ -425,3 +435,20 @@ or flow fields).
   the dev panel picks it up automatically.
 - **Add a resource:** add it to `RESOURCES` and `RESOURCE_INFO`, add an icon in `ICONS`, and
   handle it in `collectable()` if it comes from hexes.
+
+### Herd lifecycle (`Herd.state`)
+
+```mermaid
+stateDiagram-v2
+  [*] --> Grazing: generated near a settlement, or placed with the Herd tool
+  Grazing --> Driven: grass below 25% of capacity and a rancher is free
+  Driven --> Grazing: reached fresh grass (or the town centre after giving an ox for a cart)
+  Driven --> Penned: no fresh grass within 5 hexes of the corral
+  Penned --> Driven: fresh grass has regrown nearby
+  Grazing --> Grazing: eats grass (capacity = fertility × 100, regrowth ∝ fertility²); breeds if fed
+  Penned --> Penned: eats grain from nearby wheat fields, else food; breeds if fed
+  Grazing --> [*]: taken by butchers or animal sawmills down to 0, or starved
+```
+
+Livestock (`stock.livestock`) is set to the sum of herd sizes every economy step, so the counter
+and the herds on the map always agree.

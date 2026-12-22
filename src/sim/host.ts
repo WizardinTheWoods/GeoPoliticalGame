@@ -49,7 +49,7 @@ export class SimHost {
       temperature: Int8Array.from(world.temperature, (t) => Math.round(t)),
       fertility: world.fertility.slice(), forest: world.forest.slice(), deposit: world.deposit.slice(),
       canalLinks: world.canalLinks.slice(), altitude: world.altitude.slice(),
-      road: world.road.slice(), landUse: world.landUse.slice(), cattle: world.cattle.slice(),
+      road: world.road.slice(), landUse: world.landUse.slice(),
     };
     // Settlement lists are plain data; structuredClone keeps the fallback (same-thread) path
     // from sharing mutable objects with the renderer.
@@ -57,7 +57,7 @@ export class SimHost {
     this.post({ type: 'world', seed, w: world.w, h: world.h, genMs, ...out, ...lists },
       [out.terrain.buffer, out.ground.buffer, out.biome.buffer, out.temperature.buffer,
         out.fertility.buffer, out.forest.buffer, out.deposit.buffer, out.canalLinks.buffer,
-        out.altitude.buffer, out.road.buffer, out.landUse.buffer, out.cattle.buffer]);
+        out.altitude.buffer, out.road.buffer, out.landUse.buffer]);
     this.acc = 0;
     this.last = performance.now();
     this.timer = setInterval(() => this.pump(), PUMP_MS);
@@ -79,12 +79,13 @@ export class SimHost {
     if (batch === MAX_TICKS_PER_PUMP) this.acc = 0; // behind: drop the backlog rather than spiral
     const movers = sim.moverSnapshot();
     const buildings = sim.economy.snapshot();
+    const herds = sim.economy.herds.snapshot();
     const st = sim.economy.stats;
     this.post({
-      type: 'tick', tick: sim.tick, tickMs: sim.tickMs, speed: this.speed, stock: { ...sim.stock }, movers, buildings,
+      type: 'tick', tick: sim.tick, tickMs: sim.tickMs, speed: this.speed, stock: { ...sim.stock }, movers, buildings, herds,
       population: st.population, employed: st.employed, rates: { ...st.rates },
       stepMs: batch ? (performance.now() - s0) / batch : 0, batch,
-    }, [movers.buffer, buildings.buffer]);
+    }, [movers.buffer, buildings.buffer, herds.buffer]);
     // Hexes changed by systems this batch (felled or regrown trees).
     const dirty = sim.drainDirty();
     if (dirty.length) this.postHexes(dirty, false);
@@ -105,7 +106,7 @@ export class SimHost {
     this.post({
       type: 'hexes', idx,
       terrain: pickU8(w.terrain), ground: pickU8(w.ground), forest: pickU8(w.forest), deposit: pickU8(w.deposit),
-      canalLinks: pickU8(w.canalLinks), landUse: pickU8(w.landUse), road: pickU8(w.road), cattle: pickU8(w.cattle),
+      canalLinks: pickU8(w.canalLinks), landUse: pickU8(w.landUse), road: pickU8(w.road),
       fertility: Float32Array.from(idx, (i) => w.fertility[i]),
       ...(lists ? structuredClone({ buildings: w.buildings, roads: w.roads }) : {}),
     });

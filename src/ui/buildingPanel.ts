@@ -70,15 +70,16 @@ export class BuildingPanel {
     rows.push(`<dt>Inside now</dt><dd>${inside}${t.residents ? '' : ' visitors'}</dd>`);
     if (t.jobs) rows.push(`<dt>Workers</dt><dd>${workers} / ${t.jobs}${bar(workers, t.jobs, 'cargo')}${!s ? ' (needs a settlement within 8 hexes)' : ''}</dd>`);
     rows.push(`<dt>Health</dt><dd>${Math.round(health)} / ${t.maxHealth}${bar(health, t.maxHealth, 'hp')}</dd>`);
-    if (t.industry === 'mill') rows.push(`<dt>Grain stored</dt><dd>${Math.round(grain)} / ${t.storeCap}</dd>`);
+    if (t.industry === 'mill' || t.industry === 'ranch') rows.push(`<dt>${t.industry === 'ranch' ? 'Feed grain' : 'Grain stored'}</dt><dd>${Math.round(grain)} / ${t.storeCap}</dd>`);
     if (t.industry === 'sawmill' || t.industry === 'woodcutter') rows.push(`<dt>Logs stored</dt><dd>${Math.round(logs)} / ${t.storeCap}</dd>`);
     if (t.sawRate) rows.push(`<dt>Output</dt><dd>${t.sawRate} logs per worker a minute → ${Math.round((t.timberYield ?? 1) * 100)}% timber</dd>`);
-    if (t.draftAnimals) rows.push(`<dt>Draft animals</dt><dd>${animals} / ${t.draftAnimals}${animals < t.draftAnimals ? ' (needs cattle within 5 hexes)' : ''}</dd>`);
+    if (t.draftAnimals) rows.push(`<dt>Draft animals</dt><dd>${animals} / ${t.draftAnimals}${animals < t.draftAnimals ? ' (takes them from the nearest herd within 6 hexes)' : ''}</dd>`);
     const what: Record<string, string> = {
       mill: 'Grinds grain from wheat fields within 4 hexes into food. More workers, faster milling.',
       sawmill: t.needsRiver ? 'Water-powered: saws logs into timber fast and wastes little. Logs arrive by ox cart or raft; with none to saw, its hands fell nearby trees.'
         : 'Oxen walk the gin to drive the saw: slow, and half of each log is wasted. Logs arrive by ox cart or raft; with none to saw, its hands fell nearby trees.',
-      butcher: 'Takes cattle from pastures within 5 hexes and turns each into 12 food. Herds regrow by breeding.',
+      butcher: 'Takes cattle from the nearest herd within 6 hexes and turns each into 12 food. Herds regrow by breeding.',
+      ranch: 'Its ranchers drive the corral\'s herds to fresh grass, pen them when grass runs out (feeding them grain from nearby fields, else food), and bring an ox to town when a new cart is needed. Holds 25 head.',
       woodcutter: 'Sends woodcutters to fell nearby trees and ships the logs to the nearest sawmill by river or cart.',
       none: 'Home for residents. Some go out on errands and come back.',
     };
