@@ -8,6 +8,12 @@ import { HEX_H, HEX_W, ROW_H, hexX, hexY } from './hexgeom';
 import { SLOTS, buildingProp, drawProps } from './scatter';
 import { CORRAL_PEN, GIN_OFFSET, WATER_WHEEL_OFFSET } from './sprites/props';
 import { COWS_PER_SPRITE, HERD_STRIDE } from '../sim/herds';
+import type { Prop } from './sprites/props';
+
+/** Offsets for units (and idle caravan members) sharing a hex. */
+const FORMATION: readonly [number, number][] = [[0, 0], [-6, 2], [6, 2], [-3, -3], [3, -3], [-9, -1], [9, -1], [0, 5], [-6, 6], [6, 6]];
+/** Trader sprites drawn per hex before a caravan strings out over the hexes behind it. */
+const CARAVAN_PER_HEX = 3;
 import { CARGO_KEYS } from '../sim/resources';
 import { BUILDING_STRIDE } from '../sim/economy';
 import { hash2 } from '../sim/rng';
@@ -130,7 +136,7 @@ export class MapRenderer {
     for (const b of this.view.buildings) {
       const [x, y] = this.buildingAnchor(b);
       if (Math.abs(x - wx) > 24 || wy > y + 3 || wy < y - 32) continue;
-      const p = buildingProp(this.props, b.kind, b.variant);
+      const p = buildingProp(this.props, b.kind, b.variant, this.view.raceOf(b));
       const left = x - p.ax, top = y - p.ay;
       if (wx < left || wx >= left + p.sprite.width || wy < top || wy >= top + p.sprite.height) continue;
       if (y > bestY) { bestY = y; best = b.id; }
@@ -251,6 +257,7 @@ export class MapRenderer {
       this.drawSails(ctx, now, vx0, vy0, vx1, vy1);
       this.drawMillWorks(ctx, now, vx0, vy0, vx1, vy1);
       this.drawHerds(ctx, now, vx0, vy0, vx1, vy1);
+      this.drawBanners(ctx, vx0, vy0, vx1, vy1);
       if (this.selectedBuilding >= 0) {
         const b = this.view.buildings.find((x) => x.id === this.selectedBuilding);
         if (b) {
@@ -386,6 +393,17 @@ export class MapRenderer {
       const [ax, ay] = centre(from), [bx, by] = centre(to);
       list.push({ x: ax + (bx - ax) * p, y: ay + (by - ay) * p, k, left: bx < ax });
     }
+    // Units sharing a hex stand in a small formation instead of on top of each other.
+    const crowd = new Map<number, number>();
+    for (const it of list) {
+      const key = MOVER_KEYS[f.data[it.k + MS.TYPE]];
+      if (key !== 'soldier' && key !== 'archer') continue;
+      const hex = f.data[it.k + MS.AT];
+      const n = crowd.get(hex) ?? 0;
+      crowd.set(hex, n + 1);
+      const [ox, oy] = FORMATION[n % FORMATION.length];
+      it.x += ox; it.y += oy;
+    }
     list.sort((a, b) => a.y - b.y);
     for (const { x, y, k, left } of list) {
       const key = MOVER_KEYS[f.data[k + MS.TYPE]];
@@ -412,9 +430,24 @@ export class MapRenderer {
         ctx.drawImage(r.sprite, Math.round(x - r.ax * boost), Math.round(y - r.ay * boost), r.sprite.width * boost, r.sprite.height * boost);
         continue;
       }
-      if (key === 'trader' || key === 'cart' || key === 'person') {
-        const prop = key === 'trader' ? this.props.traders[id % this.props.traders.length]
-          : key === 'person' ? this.props.people[id % this.props.people.length]
+      if (key === 'soldier' || key === 'archer') {
+        const race = this.view.raceOfFaction(f.data[k + MS.FACTION]);
+        const prop = this.props.units[race][key === 'archer' ? 1 : 0][left ? 1 : 0];
+        this.drawProp(ctx, prop, x, y, boost);
+        const hp = f.data[k + MS.HEALTH] / f.data[k + MS.MAX_HEALTH];
+        if (hp < 0.999) {
+          const bw = 8 * boost, bx = Math.round(x - bw / 2), by = Math.round(y - (prop.ay + 3) * boost);
+          ctx.fillStyle = '#1a1010'; ctx.fillRect(bx, by, bw, 2);
+          ctx.fillStyle = hp > 0.5 ? '#6ad04a' : hp > 0.25 ? '#e8c040' : '#e05a3a'; ctx.fillRect(bx, by, Math.max(1, Math.round(bw * hp)), 2);
+        }
+        continue;
+      }
+      if (key === 'trader') {
+        this.drawCaravan(ctx, f, k, x, y, left, boost, centre);
+        continue;
+      }
+      if (key === 'cart' || key === 'person') {
+        const prop = key === 'person' ? this.props.people[id % this.props.people.length]
           : this.props.carts[id % this.props.carts.length][left ? 1 : 0];
         const sw = prop.sprite.width * boost, sh = prop.sprite.height * boost;
         const dx = Math.round(x - prop.ax * boost), dy = Math.round(y - prop.ay * boost);
@@ -431,6 +464,76 @@ export class MapRenderer {
       }
     }
     this.moverHits = hits;
+  }
+
+  private drawProp(ctx: CanvasRenderingContext2D, prop: Prop, x: number, y: number, boost: number) {
+    const dx = Math.round(x - prop.ax * boost), dy = Math.round(y - prop.ay * boost);
+    ctx.globalAlpha = RENDER_TUNABLES.shadowAlpha;
+    ctx.drawImage(prop.shadow, dx + prop.sx * boost, dy + prop.sy * boost, prop.shadow.width * boost, prop.shadow.height * boost);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(prop.sprite, dx, dy, prop.sprite.width * boost, prop.sprite.height * boost);
+  }
+
+  /**
+   * A caravan in crowding levels: up to CARAVAN_PER_HEX trader sprites per hex, and a longer
+   * caravan strings out over the hexes behind it (the path it just walked). Beyond
+   * CARAVAN_PER_HEX × 3 traders, each sprite stands for several.
+   */
+  private drawCaravan(ctx: CanvasRenderingContext2D, f: MoverFrame, k: number, x: number, y: number, left: boolean, boost: number,
+    centre: (i: number) => [number, number]) {
+    const members = Math.max(1, f.data[k + MS.MEMBERS]);
+    const id = f.data[k + MS.ID];
+    const maxSprites = CARAVAN_PER_HEX * 3;
+    const sprites = Math.min(members, maxSprites);
+    // The trail: head position, then the hex being left, then one and two hexes back.
+    const pts: [number, number][] = [[x, y], centre(f.data[k + MS.AT]), centre(f.data[k + MS.BACK1]), centre(f.data[k + MS.BACK2])];
+    const along = (dist: number): [number, number] | null => {
+      for (let s2 = 0; s2 < pts.length - 1; s2++) {
+        const [ax, ay] = pts[s2], [bx, by] = pts[s2 + 1];
+        const len = Math.hypot(bx - ax, by - ay);
+        if (len >= dist && len > 0) return [ax + ((bx - ax) * dist) / len, ay + ((by - ay) * dist) / len];
+        dist -= len;
+      }
+      return null;
+    };
+    const spots: [number, number][] = [];
+    for (let g = 0; g * CARAVAN_PER_HEX < sprites; g++) {
+      // Group g stands one hex further back; a caravan that isn't moving bunches up in one hex.
+      const at = g === 0 ? pts[0] : along(g * HEX_W * 0.75);
+      const n = Math.min(CARAVAN_PER_HEX, sprites - g * CARAVAN_PER_HEX);
+      for (let j = 0; j < n; j++) {
+        if (at) spots.push([at[0] + (j - (n - 1) / 2) * 4 * boost, at[1] + (j % 2) * 2 * boost]);
+        else { const [ox, oy] = FORMATION[(g * CARAVAN_PER_HEX + j) % FORMATION.length]; spots.push([x + ox * boost, y + oy * boost]); }
+      }
+    }
+    spots.sort((a, b) => a[1] - b[1]);
+    spots.forEach(([sx, sy], j) => {
+      const prop = this.props.traders[(id + j) % this.props.traders.length];
+      this.drawProp(ctx, left ? prop : prop, sx, sy, boost);
+    });
+    if (members > 1) {
+      // A small count badge over the head of the caravan.
+      ctx.font = `${Math.round(7 * boost)}px monospace`;
+      ctx.fillStyle = 'rgba(10,14,20,0.75)';
+      const label = String(members);
+      const tw = ctx.measureText(label).width + 3;
+      ctx.fillRect(Math.round(x - tw / 2), Math.round(y - 17 * boost), tw, 8 * boost);
+      ctx.fillStyle = '#ffd75e';
+      ctx.fillText(label, Math.round(x - tw / 2 + 1.5), Math.round(y - 11 * boost));
+    }
+  }
+
+  /** A banner in the faction's colour at each settlement that still stands. */
+  private drawBanners(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) {
+    const standing = new Set(this.view.buildings.map((b) => b.settlement));
+    const w = this.view.w;
+    for (const st of this.view.settlements) {
+      if (!standing.has(st.id)) continue;
+      const col = st.center % w, row = (st.center / w) | 0;
+      const x = hexX(col, row) + HEX_W / 2 + 10, y = hexY(row) + HEX_H / 2 - 2;
+      if (x < x0 - 20 || x > x1 + 20 || y < y0 - 20 || y > y1 + 30) continue;
+      this.drawProp(ctx, this.props.banners[this.view.raceOfFaction(st.faction)], x, y, 1);
+    }
   }
 
   /** Nearest mover drawn within `radius` world px of a point, or -1. */

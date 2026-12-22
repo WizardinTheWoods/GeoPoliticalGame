@@ -1,5 +1,6 @@
 import { buildNeighbors } from '../sim/hex';
 import type { HexUpdateMessage, WorldMessage } from '../sim/protocol';
+import type { RaceKey } from '../sim/factions';
 
 /** The main thread's read-only mirror of the sim's hex fields, kept in sync by worker messages. */
 export class WorldView {
@@ -22,6 +23,7 @@ export class WorldView {
   buildings: WorldMessage['buildings'];
   roads: WorldMessage['roads'];
   readonly nbr: Int32Array;
+  readonly factions: WorldMessage['factions'];
 
   constructor(m: WorldMessage) {
     this.w = m.w; this.h = m.h; this.n = m.w * m.h; this.seed = m.seed;
@@ -31,7 +33,16 @@ export class WorldView {
     this.altitude = m.altitude; this.road = m.road; this.landUse = m.landUse;
     this.settlements = m.settlements; this.buildings = m.buildings; this.roads = m.roads;
     this.nbr = buildNeighbors(m.w, m.h);
+    this.factions = m.factions;
   }
+
+  /** Race of a building's settlement (humans for unattached buildings). */
+  raceOf(b: { settlement: number }): RaceKey {
+    const s = b.settlement >= 0 ? this.settlements[b.settlement] : undefined;
+    return s ? this.factions[s.faction]?.race ?? 'human' : 'human';
+  }
+
+  raceOfFaction(f: number): RaceKey { return this.factions[f]?.race ?? 'human'; }
 
   /** Apply a hex update. Returns true when the building or road lists were replaced. */
   apply(u: HexUpdateMessage): boolean {

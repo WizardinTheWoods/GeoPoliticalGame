@@ -2,7 +2,8 @@ import { hexDistance } from './hex';
 import { MOVER_TYPES } from './movers';
 import { PathFinder } from './path';
 import { hash2, streamSeed } from './rng';
-import { B, T } from './terrain';
+import { B, BIOMES, T } from './terrain';
+import { RACES, type RaceKey } from './factions';
 import type { World } from './world';
 import { BUILDING, BUILDING_TYPES, makeBuilding, type BuildingKind } from './buildings';
 
@@ -22,12 +23,14 @@ export const LAND_USE = {
   URBAN: 6,
   /** (Unused: herds are entities now and graze any open grass.) */
   PASTURE: 7,
-  /** A sawmill or woodcutter camp. */
+  /** A sawmill, woodcutter camp, corral, blacksmith or mine. */
   INDUSTRY: 8,
+  /** A castle on a mountain (the mountain ground stays). */
+  FORT: 9,
 } as const;
 export type LandUse = (typeof LAND_USE)[keyof typeof LAND_USE];
 /** Land uses that hold buildings (they block fields, trees and canals). */
-export const BUILT_USES: ReadonlySet<number> = new Set([LAND_USE.PLAZA, LAND_USE.HOUSING, LAND_USE.WINDMILL, LAND_USE.URBAN, LAND_USE.INDUSTRY]);
+export const BUILT_USES: ReadonlySet<number> = new Set([LAND_USE.PLAZA, LAND_USE.HOUSING, LAND_USE.WINDMILL, LAND_USE.URBAN, LAND_USE.INDUSTRY, LAND_USE.FORT]);
 
 export { BUILDING, BUILDING_TYPES, type Building, type BuildingKind } from './buildings';
 export const BUILDING_NAMES = BUILDING_TYPES.map((t) => t.name);
@@ -39,6 +42,8 @@ export interface Settlement {
   center: number;
   /** 0 hamlet, 1 village, 2 town. */
   tier: number;
+  /** Faction (civilisation) it belongs to; its race decides where it was founded and what it eats. */
+  faction: number;
   /** Hexes the settlement occupies (housing, plaza, windmill). */
   hexes: number[];
   fields: number[];
@@ -56,38 +61,80 @@ const FIELD_HEXES = [3, 6, 9];
 
 export function generateSettlements(world: World, seed: number): void {
   const { n, terrain, biome, fertility, forest, landUse, nbr } = world;
+  if (!world.factions.length) return;
   const salt = streamSeed(seed, 'settlements');
   const h = (i: number, k: number) => hash2(i, k, salt);
   const buildable = (i: number) =>
     (terrain[i] === T.FLAT || terrain[i] === T.HILLS) && biome[i] !== B.GLACIER && landUse[i] === LAND_USE.NONE;
 
-  // 1. Score candidate sites: fertile flat land, better beside fresh water or the coast.
-  const candidates: { i: number; score: number }[] = [];
-  let landHexes = 0;
-  for (let i = 0; i < n; i++) {
-    if (terrain[i] !== T.OCEAN && terrain[i] !== T.LAKE) landHexes++;
-    if (terrain[i] !== T.FLAT || fertility[i] < 0.5 || biome[i] === B.WETLAND) continue;
-    let fresh = false, coast = false;
-    for (let d = 0; d < 6; d++) {
-      const j = nbr[i * 6 + d];
-      if (j < 0) continue;
-      if (terrain[j] === T.RIVER || terrain[j] === T.LAKE) fresh = true;
-      if (terrain[j] === T.OCEAN) coast = true;
+  // 1. Score candidate sites per race, on its homeland terrain:
+  //    humans: fertile flat land anywhere, better beside fresh water or the coast
+  //    elves:  inside large forests        orcs: savanna and swamps
+  //    dwarves: hills at the foot of mountains
+  const landHexes = terrain.reduce((a, t) => a + (t !== T.OCEAN && t !== T.LAKE ? 1 : 0), 0);
+  const around = (i: number, f: (j: number) => number) => {
+    let v = 0;
+    for (const { i: j } of ringHexes(world, i, 2)) v += f(j);
+    return v;
+  };
+  const fresh = (i: number) => {
+    for (let d = 0; d < 6; d++) { const j = nbr[i * 6 + d]; if (j >= 0 && (terrain[j] === T.RIVER || terrain[j] === T.LAKE)) return true; }
+    return false;
+  };
+  const coast = (i: number) => {
+    for (let d = 0; d < 6; d++) { const j = nbr[i * 6 + d]; if (j >= 0 && terrain[j] === T.OCEAN) return true; }
+    return false;
+  };
+  const FOREST_BIOMES: ReadonlySet<number> = new Set([B.TEMPERATE_FOREST, B.TEMPERATE_RAINFOREST, B.TROPICAL_RAINFOREST, B.TROPICAL_SEASONAL_FOREST, B.TAIGA]);
+  const siteScore: Record<RaceKey, (i: number) => number> = {
+    human: (i) => terrain[i] === T.FLAT && fertility[i] >= 0.5 && biome[i] !== B.WETLAND
+      ? fertility[i] + (fresh(i) ? 0.25 : 0) + (coast(i) ? 0.1 : 0) : -1,
+    elf: (i) => {
+      if ((terrain[i] !== T.FLAT && terrain[i] !== T.HILLS) || !FOREST_BIOMES.has(biome[i])) return -1;
+      const trees = around(i, (j) => forest[j]); // 19 hexes, up to 3 each
+      return trees >= 30 ? trees / 57 + (fresh(i) ? 0.1 : 0) : -1;
+    },
+    orc: (i) => terrain[i] === T.FLAT && (biome[i] === B.SAVANNA || biome[i] === B.WETLAND)
+      ? 0.5 + fertility[i] * 0.5 + (fresh(i) ? 0.1 : 0) : -1,
+    dwarf: (i) => {
+      if (terrain[i] !== T.HILLS || biome[i] === B.GLACIER) return -1;
+      const peaks = around(i, (j) => (terrain[j] === T.MOUNTAIN ? 1 : 0));
+      return peaks >= 2 ? Math.min(1, peaks / 8) + fertility[i] * 0.3 : -1;
+    },
+  };
+  const races = world.factions.map((f) => f.race);
+  const pools = races.map((race) => {
+    const list: { i: number; score: number }[] = [];
+    for (let i = 0; i < n; i++) {
+      if (!buildable(i)) continue;
+      const sc = siteScore[race](i);
+      if (sc >= 0) list.push({ i, score: sc + h(i, 1) * 0.15 });
     }
-    candidates.push({ i, score: fertility[i] + (fresh ? 0.25 : 0) + (coast ? 0.1 : 0) + h(i, 1) * 0.15 });
-  }
-  candidates.sort((a, b) => b.score - a.score || a.i - b.i);
+    return list.sort((a, b) => b.score - a.score || a.i - b.i);
+  });
 
-  // 2. Greedy pick with spacing.
+  // 2. Pick sites in turns (humans, elves, orcs, dwarves, humans, ...) with spacing; humans take
+  //    two turns in four. Each race's first site becomes its capital.
   const want = Math.max(4, Math.round(landHexes / 900));
   const spacing = 10;
-  const centers: number[] = [];
-  for (const c of candidates) {
-    if (centers.length >= want) break;
-    const ci = c.i;
-    if (centers.some((o) => hexDistance(world.col(o), world.row(o), world.col(ci), world.row(ci)) < spacing)) continue;
-    centers.push(ci);
+  const centers: { i: number; faction: number }[] = [];
+  const turns = [0, 1, 0, 2, 3].map((k) => k % races.length);
+  const cursor = pools.map(() => 0);
+  for (let t = 0, stuck = 0; centers.length < want && stuck < turns.length; t++) {
+    const f = turns[t % turns.length];
+    const pool = pools[f];
+    let placed = false;
+    while (cursor[f] < pool.length) {
+      const ci = pool[cursor[f]++].i;
+      if (centers.some((o) => hexDistance(world.col(o.i), world.row(o.i), world.col(ci), world.row(ci)) < spacing)) continue;
+      centers.push({ i: ci, faction: f });
+      placed = true;
+      break;
+    }
+    stuck = placed ? 0 : stuck + 1;
   }
+  const rankInFaction = centers.map((c, k) => centers.slice(0, k).filter((o) => o.faction === c.faction).length);
+  const countOf = (f: number) => centers.filter((o) => o.faction === f).length;
 
   // 3. Lay out each settlement: best sites become towns, then villages, then hamlets.
   const add = (kind: BuildingKind, i: number, slot: number, k: number, settlement: number) => {
@@ -104,9 +151,13 @@ export function generateSettlements(world: World, seed: number): void {
     return false;
   };
 
-  centers.forEach((center, id) => {
-    const tier = id < Math.ceil(centers.length * 0.2) ? 2 : id < Math.ceil(centers.length * 0.6) ? 1 : 0;
-    const s: Settlement = { id, center, tier, hexes: [], fields: [] };
+  centers.forEach(({ i: center, faction }, id) => {
+    // Each race's capital is a town, the next ones villages, the rest hamlets.
+    const rank = rankInFaction[id];
+    const tier = rank === 0 ? 2 : rank < Math.ceil(countOf(faction) * 0.6) ? 1 : 0;
+    const race = RACES[races[faction]];
+    const eats = (food: 'grain' | 'veg' | 'meat') => race.diet.includes(food);
+    const s: Settlement = { id, center, tier, faction, hexes: [], fields: [] };
     world.settlements.push(s);
 
     // Hexes around the centre, nearest first (hash breaks ties so layouts vary).
@@ -123,10 +174,9 @@ export function generateSettlements(world: World, seed: number): void {
       if (landUse[i] !== LAND_USE.NONE) continue;
       s.hexes.push(i);
       if (tier === 2 && d <= 1) {
-        // Town core: a cobbled block of terraced row houses (6-8 per hex).
+        // Town core: a cobbled block of eight terraced row houses, 5 people each (40 per hex).
         landUse[i] = LAND_USE.URBAN;
-        const count = 6 + Math.floor(h(i, 3) * 3);
-        for (let k = 0; k < count; k++) add(BUILDING.ROW_HOUSE, i, 6 + k, k, id);
+        for (let k = 0; k < 8; k++) add(BUILDING.ROW_HOUSE, i, 6 + k, k, id);
         continue;
       }
       landUse[i] = LAND_USE.HOUSING;
@@ -138,16 +188,21 @@ export function generateSettlements(world: World, seed: number): void {
       pattern.forEach(([kind, slot], k) => add(kind as BuildingKind, i, slot, k, id));
     }
 
-    // Fields on fertile flat land just outside the houses.
-    const fields = ring.filter((r) => r.d >= 2 && r.d <= 4 && landUse[r.i] === LAND_USE.NONE && terrain[r.i] === T.FLAT && fertility[r.i] >= 0.4)
-      .slice(0, FIELD_HEXES[tier]);
+    // Fields of what the race eats, where the soil allows it (taiga grows vegetables, not wheat).
+    const crops = (i: number) => {
+      const bd = BIOMES[biome[i]];
+      return { wheat: eats('grain') && bd.wheat, greens: eats('veg') && bd.greens };
+    };
+    const fields = ring.filter((r) => r.d >= 2 && r.d <= 4 && landUse[r.i] === LAND_USE.NONE && terrain[r.i] === T.FLAT &&
+      fertility[r.i] >= 0.25 && (crops(r.i).wheat || crops(r.i).greens)).slice(0, FIELD_HEXES[tier]);
     for (const { i } of fields) {
-      landUse[i] = h(i, 4) < 0.65 ? LAND_USE.WHEAT : LAND_USE.GREENS;
+      const c = crops(i);
+      landUse[i] = c.wheat && (!c.greens || h(i, 4) < 0.65) ? LAND_USE.WHEAT : LAND_USE.GREENS;
       s.fields.push(i);
     }
 
-    // A windmill beside the fields for villages and towns (on hills if possible).
-    if (tier >= 1) {
+    // A windmill beside the wheat for villages and towns (on hills if possible).
+    if (tier >= 1 && fields.some(({ i }) => landUse[i] === LAND_USE.WHEAT)) {
       const spot = ring
         .filter((r) => r.d >= 2 && r.d <= 4 && landUse[r.i] === LAND_USE.NONE)
         .sort((a, b) => (terrain[b.i] === T.HILLS ? 1 : 0) - (terrain[a.i] === T.HILLS ? 1 : 0) || a.d - b.d)[0];
@@ -179,9 +234,11 @@ export function generateSettlements(world: World, seed: number): void {
 
     // Cattle: herds grazing open grass nearby. Villages and towns keep them from a corral, whose
     // ranchers move them between pastures; a hamlet's herd just grazes where it is.
-    const grazeOk = (i: number) => terrain[i] === T.FLAT && landUse[i] === LAND_USE.NONE && forest[i] <= 1 &&
-      (biome[i] === B.GRASSLAND || biome[i] === B.SAVANNA || biome[i] === B.TEMPERATE_FOREST || biome[i] === B.COLD_DESERT) && fertility[i] >= 0.15;
-    const grazing = ring.filter((r) => r.d >= 2 && r.d <= 5 && grazeOk(r.i));
+    // Meat-eaters (orcs, dwarves) keep more herds.
+    const grazeOk = (i: number) => (terrain[i] === T.FLAT || terrain[i] === T.HILLS) && landUse[i] === LAND_USE.NONE && forest[i] <= 1 &&
+      BIOMES[biome[i]].grazing && fertility[i] >= 0.15;
+    const grazing = ring.filter((r) => r.d >= 2 && r.d <= 6 && grazeOk(r.i));
+    const herdCount = 1 + tier + (race.diet.length === 1 ? 2 : race.diet.length === 2 ? 1 : 0);
     let corralId = -1;
     if (tier >= 1 && grazing.length) {
       const spot = ring.find((r) => r.d >= 1 && r.d <= 4 && landUse[r.i] === LAND_USE.NONE && (terrain[r.i] === T.FLAT || terrain[r.i] === T.HILLS));
@@ -192,9 +249,9 @@ export function generateSettlements(world: World, seed: number): void {
         corralId = world.buildings[world.buildings.length - 1].id;
       }
     }
-    const pastures = grazing.filter((r) => landUse[r.i] === LAND_USE.NONE).slice(0, 1 + tier);
+    const pastures = grazing.filter((r) => landUse[r.i] === LAND_USE.NONE).slice(0, herdCount);
     for (const { i } of pastures) {
-      world.herds.push({ id: world.nextHerdId++, size: 4 + Math.floor(h(i, 8) * 5), hex: i, state: 'grazing', home: corralId, hunger: 0 });
+      world.herds.push({ id: world.nextHerdId++, size: 4 + Math.floor(h(i, 8) * 5), hex: i, state: 'grazing', home: corralId, hunger: 0, faction });
     }
 
     // A butcher's shop near the centre of villages and towns that keep cattle.
@@ -205,6 +262,34 @@ export function generateSettlements(world: World, seed: number): void {
         s.hexes.push(shop.i);
         add(BUILDING.BUTCHER, shop.i, 1, 8, id);
         add(BUILDING.HOUSE_SMALL, shop.i, 4, 9, id);
+      }
+    }
+
+    // A mine on the nearest ore deposit (mountains included), and a blacksmith in villages and towns.
+    if (tier >= 1) {
+      const ore = ringHexes(world, center, 6).filter((r) => world.deposit[r.i] > 0 && landUse[r.i] === LAND_USE.NONE &&
+        (terrain[r.i] === T.FLAT || terrain[r.i] === T.HILLS || terrain[r.i] === T.MOUNTAIN)).sort((a, b) => a.d - b.d || a.i - b.i)[0];
+      if (ore) {
+        landUse[ore.i] = LAND_USE.INDUSTRY;
+        s.hexes.push(ore.i);
+        add(BUILDING.MINE, ore.i, 0, 11, id);
+      }
+      const forge = ring.find((r) => r.d >= 1 && r.d <= 3 && landUse[r.i] === LAND_USE.NONE);
+      if (forge) {
+        landUse[forge.i] = LAND_USE.INDUSTRY;
+        s.hexes.push(forge.i);
+        add(BUILDING.BLACKSMITH, forge.i, 1, 12, id);
+      }
+    }
+
+    // Dwarves build castles: a hold in the nearest mountain.
+    if (races[faction] === 'dwarf' && tier >= 1) {
+      const peak = ringHexes(world, center, 3).filter((r) => terrain[r.i] === T.MOUNTAIN && landUse[r.i] === LAND_USE.NONE && biome[r.i] !== B.GLACIER)
+        .sort((a, b) => a.d - b.d || a.i - b.i)[0];
+      if (peak) {
+        landUse[peak.i] = LAND_USE.FORT;
+        s.hexes.push(peak.i);
+        add(BUILDING.CASTLE, peak.i, 0, 13, id);
       }
     }
 
@@ -232,8 +317,18 @@ export function generateSettlements(world: World, seed: number): void {
       for (const i of path) world.road[i] = 1;
     }
   }
+  // A road through a large house's hex: rebuild it as two houses either side of the street.
+  const onRoad = new Set(world.roads.flatMap((r) => r.path));
+  for (const b of world.buildings) {
+    if (b.kind !== BUILDING.HOUSE_LARGE || !onRoad.has(b.hex)) continue;
+    const s0 = b.settlement;
+    b.kind = BUILDING.HOUSE; b.slot = 1;
+    b.residents = Math.min(b.residents, BUILDING_TYPES[BUILDING.HOUSE].residents); b.inside = b.residents;
+    b.health = BUILDING_TYPES[BUILDING.HOUSE].maxHealth;
+    add(BUILDING.HOUSE, b.hex, 2, 40, s0);
+  }
   // Settlement hexes count as road too (streets).
-  for (const s of world.settlements) for (const i of s.hexes) world.road[i] = 1;
+  for (const s of world.settlements) for (const i of s.hexes) if (terrain[i] !== T.MOUNTAIN) world.road[i] = 1;
 }
 
 /** Hexes within `radius` of `center`, including the centre itself (d = 0). */

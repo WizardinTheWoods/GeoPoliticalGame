@@ -1,3 +1,4 @@
+import { BUILDING_TYPES } from '../src/sim/buildings';
 import { describe, expect, it } from 'vitest';
 import { generateWorld } from '../src/sim/mapgen';
 import { MOVER_TYPES } from '../src/sim/movers';
@@ -35,9 +36,10 @@ describe('settlements', () => {
     for (const k of Object.values(BUILDING)) expect(kinds.has(k)).toBe(true);
     expect(w.landUse.some((u) => u === LAND_USE.WHEAT || u === LAND_USE.GREENS)).toBe(true);
   });
-  it('never build on water or mountains, and clear the forest they use', () => {
+  it('never build on water, only castles and mines on mountains, and clear the forest they use', () => {
     for (const b of w.buildings) {
-      expect([T.FLAT, T.HILLS]).toContain(w.terrain[b.hex]);
+      const site = BUILDING_TYPES[b.kind].site;
+      expect(site === 'mountain' ? [T.MOUNTAIN] : site === 'deposit' ? [T.FLAT, T.HILLS, T.MOUNTAIN] : [T.FLAT, T.HILLS]).toContain(w.terrain[b.hex]);
       expect(w.forest[b.hex]).toBe(0);
     }
     const slots = new Set<string>();

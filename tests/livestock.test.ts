@@ -40,7 +40,7 @@ describe('herds', () => {
     const sim = new Simulation(1337, 192, 128);
     for (let k = 0; k < 120; k++) {
       run(sim, ECON_PERIOD_TICKS);
-      expect(sim.stock.livestock).toBe(sim.economy.herds.total());
+      for (const f of sim.world.factions) expect(sim.stocks[f.id].livestock).toBe(sim.economy.herds.total(f.id));
     }
     expect(counted(sim)).toBeGreaterThan(0);
   });
@@ -73,19 +73,25 @@ describe('herds', () => {
     const poor = range(w.n).find((i) => herds.grazable(i) && w.fertility[i] < 0.35)!;
     expect(herds.capacity(rich)).toBeGreaterThan(herds.capacity(poor));
     const desert = range(w.n).find((i) => w.terrain[i] === T.FLAT && !herds.grazable(i) && w.landUse[i] === LAND_USE.NONE)!;
-    const h = herds.add(10, desert, -1);
+    const h = herds.add(10, desert, -1, 'grazing', 0);
     run(sim, ECON_PERIOD_TICKS * 300);
     expect(h.size).toBeLessThan(10);
   });
-  it('butchers take from the nearest herd and make food', () => {
+  it('butchers take from their faction\'s nearest herd and make meat', () => {
     const sim = new Simulation(1337, 192, 128);
     const w = sim.world;
     const butcher = w.buildings.find((b) => b.kind === BUILDING.BUTCHER)!;
     expect(butcher).toBeDefined();
-    const got = sim.economy.herds.take(butcher.hex, 50, 1);
-    expect(got).toBe(1);
-    run(sim, ECON_PERIOD_TICKS * 60);
+    const f = sim.factionOf(butcher);
+    expect(sim.economy.herds.take(butcher.hex, 50, 1, f)).toBe(1);
+    const other = (f + 1) % w.factions.length;
+    const before = w.herds.filter((h) => h.faction === other).reduce((a, h) => a + h.size, 0);
+    sim.economy.herds.take(butcher.hex, 6, 1, f);
+    expect(w.herds.filter((h) => h.faction === other).reduce((a, h) => a + h.size, 0)).toBe(before);
+    let made = 0;
+    for (let k = 0; k < 60; k++) { const m0 = sim.stocks[f].meat; run(sim, ECON_PERIOD_TICKS); made += Math.max(0, sim.stocks[f].meat - m0); }
     expect(butcher.workers).toBeGreaterThan(0);
+    expect(made).toBeGreaterThan(0);
   });
   it('animal sawmills keep their draft animals as a working herd', () => {
     const sim = new Simulation(1337, 192, 128);
@@ -99,7 +105,7 @@ describe('herds', () => {
     if (mill.settlement >= 0) {
       const team = w.herds.find((h) => h.state === 'working' && h.home === mill.id);
       expect(team?.size).toBeGreaterThan(0);
-      expect(sim.stock.livestock).toBe(sim.economy.herds.total());
+      for (const f of sim.world.factions) expect(sim.stocks[f.id].livestock).toBe(sim.economy.herds.total(f.id));
     }
   });
   it('worn-out carts are replaced with an ox from a corral herd', () => {

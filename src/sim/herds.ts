@@ -3,7 +3,7 @@ import { hexDistance } from './hex';
 import { MOVER_TYPES, type Mover } from './movers';
 import { LAND_USE } from './settlements';
 import type { Simulation } from './sim';
-import { B, T } from './terrain';
+import { BIOMES, T } from './terrain';
 import { SIM_TUNABLES } from './tunables';
 
 // Herds are entities. The livestock resource is exactly the sum of herd sizes.
@@ -33,6 +33,8 @@ export interface Herd {
   home: number;
   /** Sim-minutes since this herd last ate enough. */
   hunger: number;
+  /** Faction that owns it. */
+  faction: number;
 }
 
 export const HERD_CAP = 25;
@@ -59,9 +61,10 @@ export class Herds {
 
   get list(): Herd[] { return this.sim.world.herds; }
 
-  total(): number {
+  /** Head count of one faction's herds (or all herds). */
+  total(faction = -1): number {
     let n = 0;
-    for (const h of this.list) n += h.size;
+    for (const h of this.list) if (faction < 0 || h.faction === faction) n += h.size;
     return n;
   }
 
@@ -69,7 +72,7 @@ export class Herds {
     const w = this.sim.world;
     const t = w.terrain[i], b = w.biome[i];
     return (t === T.FLAT || t === T.HILLS) && w.landUse[i] === LAND_USE.NONE && w.forest[i] <= 1 &&
-      b !== B.GLACIER && b !== B.HOT_DESERT && b !== B.WETLAND && w.fertility[i] >= 0.15;
+      BIOMES[b].grazing && w.fertility[i] >= 0.15;
   }
 
   capacity(i: number): number {
@@ -78,21 +81,21 @@ export class Herds {
 
   grassAt(i: number): number { return this.grass.get(i) ?? this.capacity(i); }
 
-  add(size: number, hex: number, home: number, state: HerdState = 'grazing'): Herd {
+  add(size: number, hex: number, home: number, state: HerdState, faction: number): Herd {
     const w = this.sim.world;
-    const h: Herd = { id: w.nextHerdId++, size, hex, state, home, hunger: 0 };
+    const h: Herd = { id: w.nextHerdId++, size, hex, state, home, hunger: 0, faction };
     w.herds.push(h);
     return h;
   }
 
-  /** Take up to `n` cattle from the nearest available herd within `radius` of `hex`. */
-  take(hex: number, radius: number, n: number): number {
+  /** Take up to `n` cattle from the faction's nearest available herd within `radius` of `hex`. */
+  take(hex: number, radius: number, n: number, faction: number): number {
     const w = this.sim.world;
     let got = 0;
     while (got < n) {
       let best: Herd | null = null, bd = radius + 1;
       for (const h of this.list) {
-        if (h.size === 0 || h.state === 'driven' || h.state === 'working') continue;
+        if (h.size === 0 || h.state === 'driven' || h.state === 'working' || h.faction !== faction) continue;
         const d = hexDistance(w.col(h.hex), w.row(h.hex), w.col(hex), w.row(hex));
         if (d < bd || (d === bd && best && h.id < best.id)) { bd = d; best = h; }
       }
@@ -193,15 +196,19 @@ export class Herds {
           else if (this.pennedAt(home) + h.size <= CORRAL_CAP) this.drive(h, home, home.hex, 'pen');
         }
       } else if (h.state === 'penned' && home) {
-        // Penned cattle eat: grain from nearby fields (stored at the corral), then food.
+        // Penned cattle eat: grain from nearby fields (stored at the corral), then the
+        // faction's grain, then its vegetables.
         let need = h.size * HERD_RATES.feedPerCow * dtMin;
         const grain = Math.min(need, home.store.grain ?? 0);
         home.store.grain = (home.store.grain ?? 0) - grain;
         need -= grain;
-        const food = Math.min(need, sim.stock.food);
-        sim.stock.food -= food;
-        sim.economy.consumed('food', food);
-        need -= food;
+        const stock = sim.stocks[h.faction];
+        for (const food of ['grain', 'veg'] as const) {
+          const v = Math.min(need, stock[food]);
+          stock[food] -= v;
+          sim.economy.consumed(food, v, h.faction);
+          need -= v;
+        }
         fed = need <= 1e-6;
         // Fresh grass nearby: drive them out again.
         if (ranchers > this.drivesFrom(home)) {
@@ -260,6 +267,7 @@ export class Herds {
       const c = this.corral(t.corral);
       const cart = sim.spawnMover(MOVER_TYPES.cart, t.dest);
       cart.owner = c?.settlement ?? -1;
+      cart.faction = h.faction;
       h.size -= 1; // the ox now pulls the cart
     }
     this.prune();

@@ -4,6 +4,7 @@ import { BUILDING, LAND_USE, type Building } from './settlements';
 import { BUILDING_TYPES, freeSlot, makeBuilding } from './buildings';
 import type { Simulation } from './sim';
 import { hexDistance } from './hex';
+import { PLAYER_FACTION } from './factions';
 import { B, BIOMES, T } from './terrain';
 
 // Creative-mode commands. Each one validates against the world, mutates it, and returns the
@@ -24,10 +25,14 @@ function buildingsOn(sim: Simulation, i: number): Building[] {
   return sim.world.buildings.filter((b) => b.hex === i);
 }
 
-function buildable(sim: Simulation, i: number): string | null {
+function buildable(sim: Simulation, i: number, site?: 'mountain' | 'deposit'): string | null {
   const w = sim.world;
   const t = w.terrain[i];
-  if (t !== T.FLAT && t !== T.HILLS) return 'Buildings need flat land or hills.';
+  if (site === 'mountain') { if (t !== T.MOUNTAIN) return 'Castles are built into mountains.'; }
+  else if (site === 'deposit') {
+    if (!w.deposit[i]) return 'Mines need an ore deposit (copper, iron or gold).';
+    if (t !== T.FLAT && t !== T.HILLS && t !== T.MOUNTAIN) return 'Mines need land.';
+  } else if (t !== T.FLAT && t !== T.HILLS) return 'Buildings need flat land or hills.';
   if (w.biome[i] === B.GLACIER) return 'Nothing can be built on glacier ice.';
   if (w.landUse[i] === LAND_USE.PLAZA) return 'That is the town square.';
   return null;
@@ -41,16 +46,18 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
 
   switch (cmd.kind) {
     case 'build': {
-      const why = buildable(sim, i);
-      if (why) return no(why);
-      const here = buildingsOn(sim, i);
       const type = BUILDING_TYPES[cmd.building];
       if (!type) return no('Unknown building.');
+      const why = buildable(sim, i, type.site);
+      if (why) return no(why);
+      const here = buildingsOn(sim, i);
       if (type.needsRiver) {
         let river = false;
         for (let d = 0; d < 6; d++) { const j = w.nbr[i * 6 + d]; if (j >= 0 && w.terrain[j] === T.RIVER) river = true; }
         if (!river) return no(`A ${type.name.toLowerCase()} needs a river beside it to turn its wheel.`);
       }
+      // Roads block whole-hex buildings: a large house can't straddle a street (small and medium houses can).
+      if (cmd.building === BUILDING.HOUSE_LARGE && w.roads.some((r) => r.path.includes(i))) return no('A large house can\'t be built on a road. Small houses and houses can.');
       const slot = freeSlot(here, cmd.building);
       if (slot === undefined) return no(here.length ? 'No room left on that hex for that building.' : 'That building does not fit here.');
       // Belong to the nearest settlement within 8 hexes (workers come from there), if any.
@@ -61,23 +68,19 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       }
       // New houses start empty; people move in over time (economy.ts).
       w.buildings.push(makeBuilding(w.nextBuildingId++, cmd.building, i, slot, (sim.tick + i * 7) % 16, settlement, 0));
-      w.landUse[i] = cmd.building === BUILDING.WINDMILL ? LAND_USE.WINDMILL
+      w.landUse[i] = type.site === 'mountain' ? LAND_USE.FORT : cmd.building === BUILDING.WINDMILL ? LAND_USE.WINDMILL
         : type.industry !== 'none' ? LAND_USE.INDUSTRY
         : cmd.building === BUILDING.ROW_HOUSE ? LAND_USE.URBAN : (w.landUse[i] === LAND_USE.URBAN ? LAND_USE.URBAN : LAND_USE.HOUSING);
       w.forest[i] = 0;
       return ok([i], true);
     }
     case 'demolish': {
-      const before = w.buildings.length;
-      w.buildings = w.buildings.filter((b) => b.hex !== i);
-      const had = before !== w.buildings.length;
-      const use = w.landUse[i];
-      if (!had && use === LAND_USE.NONE) return no('Nothing to demolish there.');
+      const ids = new Set(w.buildings.filter((b) => b.hex === i).map((b) => b.id));
+      if (!ids.size && w.landUse[i] === LAND_USE.NONE) return no('Nothing to demolish there.');
+      sim.removeBuildings(ids);
+      sim.listsDirty = false; // the command result carries the new lists
       w.landUse[i] = LAND_USE.NONE;
-      // Herds whose corral was demolished have no home now.
-      const ids = new Set(w.buildings.map((b) => b.id));
-      for (const h of w.herds) if (h.home >= 0 && !ids.has(h.home)) { h.home = -1; if (h.state === 'penned') h.state = 'grazing'; }
-      return ok([i], had);
+      return ok([i], ids.size > 0);
     }
     case 'road': {
       if (w.road[i]) return no('There is already a road there.');
@@ -129,6 +132,9 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       if (t !== T.FLAT) return no('Fields need flat land.');
       if (w.landUse[i] !== LAND_USE.NONE) return no('Something is already using that hex.');
       if (w.fertility[i] < 0.2) return no('The soil is too poor to farm.');
+      const soil = BIOMES[w.biome[i]];
+      if (cmd.crop === 'wheat' && !soil.wheat) return no(`Wheat won't grow in ${soil.name.toLowerCase()}${soil.greens ? ' (vegetables will)' : ''}.`);
+      if (cmd.crop === 'greens' && !soil.greens) return no(`Vegetables won't grow in ${soil.name.toLowerCase()}.`);
       w.landUse[i] = cmd.crop === 'wheat' ? LAND_USE.WHEAT : LAND_USE.GREENS;
       w.forest[i] = 0;
       return ok([i]);
@@ -137,21 +143,22 @@ export function applyCreative(sim: Simulation, cmd: Command): CommandResult {
       // A new herd of four, kept by the nearest corral within 6 hexes (if any).
       if (t !== T.FLAT && t !== T.HILLS) return no('Cattle need flat land or hills.');
       const bm = w.biome[i];
-      if (bm === B.GLACIER || bm === B.HOT_DESERT || bm === B.WETLAND) return no(`Cattle can't graze in ${BIOMES[bm].name.toLowerCase()}.`);
+      if (!BIOMES[bm].grazing) return no(`Cattle can't graze in ${BIOMES[bm].name.toLowerCase()}.`);
       let home = -1, best = 7;
       for (const c of w.buildings) {
         if (BUILDING_TYPES[c.kind].industry !== 'ranch') continue;
         const d = hexDistance(w.col(c.hex), w.row(c.hex), w.col(i), w.row(i));
         if (d < best) { best = d; home = c.id; }
       }
-      sim.economy.herds.add(4, i, home);
+      const owner = home >= 0 ? sim.factionOf(sim.economy.building(home)!) : PLAYER_FACTION;
+      sim.economy.herds.add(4, i, home, 'grazing', owner);
       return ok([]);
     }
     case 'spawn': {
       const type = MOVER_TYPES[cmd.mover as MoverKey];
       if (!type) return no('Unknown mover type.');
       if (!type.canEnter(w, i)) return no(`A ${type.name.toLowerCase()} can't go there.`);
-      sim.spawnMover(type, i);
+      sim.spawnMover(type, i).faction = PLAYER_FACTION;
       return ok([]);
     }
     case 'digCanal':

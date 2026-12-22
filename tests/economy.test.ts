@@ -23,23 +23,24 @@ describe('buildings and population', () => {
   it('fill jobs from settlement residents (at most half of them)', () => {
     const sim = new Simulation(1337, 192, 128);
     run(sim, ECON_PERIOD_TICKS);
-    const st = sim.economy.stats;
-    expect(st.employed).toBeGreaterThan(0);
-    expect(st.employed).toBeLessThanOrEqual(st.population * 0.5);
+    for (const st of sim.economy.stats) {
+      expect(st.employed).toBeGreaterThan(0);
+      expect(st.employed).toBeLessThanOrEqual(st.population * 0.5);
+    }
     for (const b of sim.world.buildings) expect(b.workers).toBeLessThanOrEqual(BUILDING_TYPES[b.kind].jobs);
   });
 });
 
 describe('production', () => {
-  it('makes food and wood over time, and the economy stays deterministic', () => {
+  it('makes grain, vegetables and wood over time, and the economy stays deterministic', () => {
     const a = new Simulation(1337, 192, 128), b = new Simulation(1337, 192, 128);
-    const food0 = a.stock.food, wood0 = a.stock.wood;
-    run(a, ECON_PERIOD_TICKS * 120); run(b, ECON_PERIOD_TICKS * 120); // two sim-minutes
-    expect(a.stock.food).toBeGreaterThan(food0);
+    const grain0 = a.stock.grain, veg0 = a.stock.veg, wood0 = a.stock.wood;
+    run(a, ECON_PERIOD_TICKS * 180); run(b, ECON_PERIOD_TICKS * 180); // three sim-minutes
+    expect(a.stock.grain + a.stock.veg).toBeGreaterThan(grain0 + veg0);
     expect(a.stock.wood).toBeGreaterThan(wood0);
-    expect(a.economy.stats.rates.food).toBeGreaterThan(0);
+    expect(a.economy.stats[0].rates.grain).toBeGreaterThan(0);
     expect(Array.from(a.moverSnapshot())).toEqual(Array.from(b.moverSnapshot()));
-    expect(a.stock).toEqual(b.stock);
+    expect(a.stocks).toEqual(b.stocks);
   });
   it('woodcutters fell trees (forest thins) and the trees grow back', () => {
     const sim = new Simulation(1337, 192, 128);

@@ -157,7 +157,24 @@ function buildRoadSegments(view: WorldView, salt: number): Float32Array {
   const addLine = (pts: [number, number][]) => {
     for (let k = 0; k < pts.length - 1; k++) segs.push(pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]);
   };
-  for (const r of view.roads) addLine(smooth(r.path.map((i) => [centreX(view, i), centreY(view, i)]), salt));
+  // Roads curve gently over land; bridges run straight from hex centre to hex centre (the line
+  // movers actually follow), from the bank before the water to the bank after it.
+  const isWater = (i: number) => view.terrain[i] === T.RIVER || view.terrain[i] === T.CANAL;
+  const at = (i: number): [number, number] => [centreX(view, i), centreY(view, i)];
+  for (const r of view.roads) {
+    let land: number[] = [];
+    for (let k = 0; k < r.path.length; k++) {
+      const i = r.path[k];
+      if (!isWater(i)) { land.push(i); continue; }
+      if (land.length >= 2) addLine(smooth(land.map(at), salt));
+      let e = k;
+      while (e + 1 < r.path.length && isWater(r.path[e + 1])) e++;
+      addLine(r.path.slice(Math.max(0, k - 1), Math.min(r.path.length, e + 2)).map(at));
+      land = e + 1 < r.path.length ? [r.path[e + 1]] : [];
+      k = e;
+    }
+    if (land.length >= 2) addLine(smooth(land.map(at), salt));
+  }
   // Streets: a small tree joining the settlement's hexes, each to its nearest already-joined hex
   // (so lanes branch off each other instead of all converging on the centre).
   for (const s of view.settlements) {
@@ -305,7 +322,8 @@ export function bakeGround(g: GroundContext, img: ImageData, ox: number, oy: num
             const patchN = valueNoise(wx * 0.045, wy * 0.045, s + 13 + biome);
             if (patchN + (grain - 0.5) * 0.06 > 1 - p.patchFreq * 0.55) col = p.patch[grain < 0.5 ? 0 : 1];
           }
-          if (BIOMES[biome].arid && view.fertility[h] > 0.3) col = mix(col, GREENS[1], 0.45); // irrigated
+          // Irrigated desert greens up; a canal's own banks count as irrigated (the canal hex has no farm fertility).
+          if (BIOMES[biome].arid && (view.fertility[h] > 0.3 || t === T.CANAL)) col = mix(col, GREENS[1], 0.45);
           if (landform === T.HILLS) shade *= 0.97;
         }
         // Hill shading: brighter on slopes facing the sun (upper left).
