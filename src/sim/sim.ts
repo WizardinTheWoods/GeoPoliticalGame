@@ -3,7 +3,10 @@ import { LandType, MOVER_KEYS, MOVER_TYPES, Mover, TASK_CODES, type MoverType } 
 import { PathFinder } from './path';
 import type { Command, CommandResult } from './protocol';
 import { applyCreative } from './commands';
-import { Economy } from './economy';
+import { ECON_PERIOD_TICKS, Economy } from './economy';
+import { Military } from './military';
+import { Caravans } from './caravans';
+import { PLAYER_FACTION } from './factions';
 import { SIM_TUNABLES } from './tunables';
 import type { MapGenOptions } from './mapgen';
 import { CARGO_KEYS, START_STOCK, type Stockpile } from './resources';
@@ -15,10 +18,16 @@ import { labelComponents, type Components, type World } from './world';
 
 /** Default sim tick length. Everything in the sim happens on tick boundaries. */
 export const DEFAULT_TICK_MS = 10;
-export const CANAL_COST: Partial<Stockpile> = { wood: 5, food: 15 };
+export const CANAL_COST: Partial<Stockpile> = { wood: 5, grain: 15 };
+const NC = CARGO_KEYS.length;
 /** Layout of one mover in the snapshot sent to the renderer (Float32Array, MOVER_STRIDE floats each). */
-export const MS = { TYPE: 0, AT: 1, NEXT: 2, PROGRESS: 3, SPEED: 4, USED: 5, CAPACITY: 6, HEALTH: 7, MAX_HEALTH: 8, CREW: 9, CARGO: 10, DEST: 17, ID: 18, TASK: 19 } as const;
-export const MOVER_STRIDE = 20;
+export const MS = {
+  TYPE: 0, AT: 1, NEXT: 2, PROGRESS: 3, SPEED: 4, USED: 5, CAPACITY: 6, HEALTH: 7, MAX_HEALTH: 8, CREW: 9,
+  CARGO: 10, DEST: 10 + NC, ID: 11 + NC, TASK: 12 + NC, MEMBERS: 13 + NC, FACTION: 14 + NC, EQUIP: 15 + NC,
+  /** The hexes one and two steps back along the path (caravans string out over them). */
+  BACK1: 16 + NC, BACK2: 17 + NC,
+} as const;
+export const MOVER_STRIDE = 18 + NC;
 
 /**
  * The whole game state, advanced one fixed tick at a time by step(). Contains no DOM and no
@@ -31,10 +40,17 @@ export class Simulation {
   readonly paths: PathFinder;
   readonly movers: Mover[] = [];
   dt: number;
-  stock: Stockpile = { ...START_STOCK };
+  /** One stockpile per faction (index = faction id). */
+  readonly stocks: Stockpile[];
+  /** The player's stockpile. */
+  get stock(): Stockpile { return this.stocks[PLAYER_FACTION]; }
   tick = 0;
   private nextMoverId = 0;
   readonly economy: Economy;
+  readonly military: Military;
+  readonly caravans: Caravans;
+  /** Set when a system (not a command) changed the building list; the host resends it. */
+  listsDirty = false;
   /** Bumped by every successful command; caches keyed on world contents compare against it. */
   worldVersion = 0;
   /** Hexes changed by systems (felled or regrown trees) since the host last drained them. */
@@ -48,9 +64,12 @@ export class Simulation {
   constructor(readonly seed: number, w: number, h: number, public tickMs = DEFAULT_TICK_MS, gen: MapGenOptions = {}) {
     this.dt = tickMs / 1000;
     this.world = generateWorld(seed, w, h, gen);
+    this.stocks = this.world.factions.map(() => ({ ...START_STOCK }));
     this.rng = stream(seed, 'sim');
     this.paths = new PathFinder(this.world);
     this.economy = new Economy(this);
+    this.military = new Military(this);
+    this.caravans = new Caravans(this);
     this.spawnDemoMovers();
   }
 
@@ -87,6 +106,27 @@ export class Simulation {
 
   markDirty(i: number) { this.dirty.add(i); }
 
+  /** Faction of a building (its settlement's), or the player's for unattached buildings. */
+  factionOf(b: { settlement: number }): number {
+    return b.settlement >= 0 ? this.world.settlements[b.settlement].faction : PLAYER_FACTION;
+  }
+
+  /**
+   * Remove buildings (demolished or destroyed). Clears the land use of hexes left empty and
+   * unhomes herds whose corral is gone. Returns the hexes that changed.
+   */
+  removeBuildings(ids: ReadonlySet<number>): number[] {
+    const w = this.world;
+    const hexes = new Set(w.buildings.filter((b) => ids.has(b.id)).map((b) => b.hex));
+    if (!hexes.size) return [];
+    w.buildings = w.buildings.filter((b) => !ids.has(b.id));
+    for (const i of hexes) if (!w.buildings.some((b) => b.hex === i)) { w.landUse[i] = LAND_USE.NONE; this.markDirty(i); }
+    const alive = new Set(w.buildings.map((b) => b.id));
+    for (const h of w.herds) if (h.home >= 0 && !alive.has(h.home)) { h.home = -1; if (h.state === 'penned' || h.state === 'working') h.state = 'grazing'; }
+    this.listsDirty = true;
+    return [...hexes];
+  }
+
   /** Hexes changed by systems since the last call (the host sends them to the renderer). */
   drainDirty(): number[] {
     if (!this.dirty.size) return [];
@@ -110,11 +150,11 @@ export class Simulation {
     for (const body of largest(this.reachable(MOVER_TYPES.riverBoat)).filter((b) => b.length >= 8).slice(0, 6)) {
       this.spawn(MOVER_TYPES.riverBoat, pick(body));
     }
-    // Land traffic starts in settlements: an ox cart per village or town, a trader per settlement.
+    // Land traffic starts in settlements: an ox cart per village or town, and a trader per
+    // settlement gathering for a caravan.
     const towns = this.world.settlements;
-    // Cargo starts empty: there is no economy to fill it yet.
     for (const s of towns) {
-      this.spawn(MOVER_TYPES.trader, s.center);
+      this.caravans.spawnTrader(s);
       if (s.tier >= 1) this.spawn(MOVER_TYPES.cart, s.center).owner = s.id;
     }
     if (towns.length === 0) {
@@ -129,7 +169,7 @@ export class Simulation {
    */
   private routeIdle() {
     for (const m of this.movers) {
-      if (m.moving || m.task || m.type === MOVER_TYPES.person || m.type === MOVER_TYPES.logRaft || m.type === MOVER_TYPES.herd) continue;
+      if (m.moving || m.task || m.type !== MOVER_TYPES.cart && m.type instanceof LandType) continue;
       const comps = this.reachable(m.type);
       const here = comps.label[m.at];
       const area = comps.cells[here];
@@ -154,6 +194,8 @@ export class Simulation {
     this.routeIdle();
     for (const m of this.movers) this.economy.herds.wear(m, m.advance(this.dt));
     this.economy.step();
+    this.military.step();
+    if (this.tick % ECON_PERIOD_TICKS === 0) this.caravans.step();
   }
 
   apply(cmd: Command): CommandResult {
@@ -216,7 +258,7 @@ export class Simulation {
       out[o + MS.PROGRESS] = m.progress;
       out[o + MS.SPEED] = m.segmentSpeed;
       out[o + MS.USED] = m.cargoUsed;
-      out[o + MS.CAPACITY] = m.type.cargoCapacity;
+      out[o + MS.CAPACITY] = m.capacity;
       out[o + MS.HEALTH] = m.health;
       out[o + MS.MAX_HEALTH] = m.type.maxHealth;
       out[o + MS.CREW] = m.type.crew;
@@ -224,6 +266,11 @@ export class Simulation {
       out[o + MS.ID] = m.id;
       out[o + MS.TASK] = m.task ? TASK_CODES[m.task.kind] : 0;
       out[o + MS.DEST] = m.path.length ? m.path[m.path.length - 1] : m.at;
+      out[o + MS.MEMBERS] = m.members;
+      out[o + MS.FACTION] = m.faction;
+      out[o + MS.EQUIP] = m.equip;
+      out[o + MS.BACK1] = m.back(1);
+      out[o + MS.BACK2] = m.back(2);
     });
     return out;
   }

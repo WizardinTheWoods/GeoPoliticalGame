@@ -15,6 +15,14 @@ export const SIM_TUNABLES = {
   productionScale: 1,
   /** Sim-minutes for a felled forest hex to regrow one density step. */
   regrowMinutes: 3,
+  /** Factions recruit, raid and fight (1) or live in peace (0). */
+  warfare: 1,
+  /** Multiplies every settlement's garrison size. */
+  garrisonScale: 1,
+  /** Sim-minutes between a settlement's raids (randomised ±25%). */
+  raidMinutes: 3,
+  /** Traders a caravan waits for before it sets out (pooled cargo: capacity × members). */
+  caravanSize: 6,
 };
 export type SimTunableKey = keyof typeof SIM_TUNABLES;
 
@@ -33,6 +41,10 @@ export const SIM_TUNABLE_DEFS: TunableDef<SimTunableKey>[] = [
   { key: 'creativeFree', label: 'Creative tools free (1/0)', min: 0, max: 1, step: 1 },
   { key: 'productionScale', label: 'Production ×', min: 0, max: 10, step: 0.1 },
   { key: 'regrowMinutes', label: 'Forest regrowth (min per step)', min: 0.2, max: 30, step: 0.2 },
+  { key: 'warfare', label: 'Warfare on (1/0)', min: 0, max: 1, step: 1 },
+  { key: 'garrisonScale', label: 'Garrison size ×', min: 0, max: 5, step: 0.25 },
+  { key: 'raidMinutes', label: 'Minutes between raids', min: 0.5, max: 30, step: 0.5 },
+  { key: 'caravanSize', label: 'Caravan size (traders)', min: 1, max: 12, step: 1 },
 ];
 
 export function setSimTunable(key: string, value: number): boolean {

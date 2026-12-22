@@ -53,7 +53,7 @@ export class SimHost {
     };
     // Settlement lists are plain data; structuredClone keeps the fallback (same-thread) path
     // from sharing mutable objects with the renderer.
-    const lists = structuredClone({ settlements: world.settlements, buildings: world.buildings, roads: world.roads });
+    const lists = structuredClone({ settlements: world.settlements, buildings: world.buildings, roads: world.roads, factions: world.factions });
     this.post({ type: 'world', seed, w: world.w, h: world.h, genMs, ...out, ...lists },
       [out.terrain.buffer, out.ground.buffer, out.biome.buffer, out.temperature.buffer,
         out.fertility.buffer, out.forest.buffer, out.deposit.buffer, out.canalLinks.buffer,
@@ -80,15 +80,21 @@ export class SimHost {
     const movers = sim.moverSnapshot();
     const buildings = sim.economy.snapshot();
     const herds = sim.economy.herds.snapshot();
-    const st = sim.economy.stats;
+    const units = sim.military.units();
+    const factions = sim.economy.stats.map((st, f) => ({
+      stock: { ...sim.stocks[f] }, population: st.population, employed: st.employed, fed: st.fed,
+      soldiers: units.reduce((a, m) => a + (m.faction === f ? 1 : 0), 0), rates: { ...st.rates },
+    }));
     this.post({
-      type: 'tick', tick: sim.tick, tickMs: sim.tickMs, speed: this.speed, stock: { ...sim.stock }, movers, buildings, herds,
-      population: st.population, employed: st.employed, rates: { ...st.rates },
+      type: 'tick', tick: sim.tick, tickMs: sim.tickMs, speed: this.speed, factions, movers, buildings, herds,
       stepMs: batch ? (performance.now() - s0) / batch : 0, batch,
     }, [movers.buffer, buildings.buffer, herds.buffer]);
     // Hexes changed by systems this batch (felled or regrown trees).
+    // and the building list when a system changed it (buildings destroyed in battle).
     const dirty = sim.drainDirty();
-    if (dirty.length) this.postHexes(dirty, false);
+    const lists = sim.listsDirty;
+    sim.listsDirty = false;
+    if (dirty.length || lists) this.postHexes(dirty, lists);
   }
 
   private command(cmd: Parameters<Simulation['apply']>[0]) {

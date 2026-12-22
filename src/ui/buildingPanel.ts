@@ -33,7 +33,7 @@ export class BuildingPanel {
     if (!b) return;
     this.id = id;
     this.root.classList.remove('hidden');
-    const p = buildingProp(this.props, b.kind, b.variant).sprite;
+    const p = buildingProp(this.props, b.kind, b.variant, this.view()?.raceOf(b)).sprite;
     this.icon.width = p.width * 3; this.icon.height = p.height * 3;
     const c = this.icon.getContext('2d')!;
     c.imageSmoothingEnabled = false;
@@ -79,6 +79,9 @@ export class BuildingPanel {
       sawmill: t.needsRiver ? 'Water-powered: saws logs into timber fast and wastes little. Logs arrive by ox cart or raft; with none to saw, its hands fell nearby trees.'
         : 'Oxen walk the gin to drive the saw: slow, and half of each log is wasted. Logs arrive by ox cart or raft; with none to saw, its hands fell nearby trees.',
       butcher: 'Takes cattle from the nearest herd within 6 hexes and turns each into 12 food. Herds regrow by breeding.',
+      smith: 'Its smiths turn iron and wood into weapons and armour (1 iron and ½ wood each), whichever the faction has less of. Soldiers pick them up.',
+      mine: 'Its miners dig the ore of the deposit it stands on.',
+      castle: 'A hold carved into the mountain. It houses a garrison, and defenders beside it take half damage.',
       ranch: 'Its ranchers drive the corral\'s herds to fresh grass, pen them when grass runs out (feeding them grain from nearby fields, else food), and bring an ox to town when a new cart is needed. Holds 25 head.',
       woodcutter: 'Sends woodcutters to fell nearby trees and ships the logs to the nearest sawmill by river or cart.',
       none: 'Home for residents. Some go out on errands and come back.',

@@ -4,22 +4,29 @@ import { LandType, MOVER_TYPES, type Mover } from './movers';
 import { CARGO_KEYS, RESOURCES, type ResourceKey } from './resources';
 import { LAND_USE } from './settlements';
 import type { Simulation } from './sim';
-import { BIOMES, T } from './terrain';
+import { BIOMES, DEPOSIT_RESOURCE, T } from './terrain';
+import { RACES } from './factions';
 import { SIM_TUNABLES } from './tunables';
 import { Herds } from './herds';
 
 // The economy runs on a CADENCE (every ECON_PERIOD_TICKS ticks, i.e. once per sim-second at
 // 10 ms ticks), never every tick, and its cost scales with buildings and movers, not map size.
 //
+// Everything is per faction: each building produces into its settlement's faction's stockpile.
+//
 //   1. labour     settlement residents fill industrial jobs (abstract: numbers, no walking)
-//   2. people     houses fill up slowly; everyone eats
-//   3. farming    wheat fields → grain at the nearest windmill → milled into food by its workers;
-//                 vegetable fields make food directly
+//   2. people     each race eats only its diet (orcs meat; dwarves meat and vegetables; humans
+//                 and elves grain, vegetables and meat). Fed houses fill up (at the race's growth
+//                 rate); starving ones empty
+//   3. farming    wheat fields → the nearest windmill → milled into grain by its workers;
+//                 vegetable fields grow vegetables
 //   3b. livestock herds (herds.ts): grazing, ranchers' drives, penning and feeding, breeding;
 //                 butchers and animal sawmills take cattle from the nearest herd
 //   4. timber     woodcutters walk to the forest, fell trees (forest thins, regrows later), carry
 //                 logs home; camps ship logs by river raft or ox cart; sawmill workers turn logs
 //                 into wood (water sawmills: fast, 90% yield; animal sawmills: slow, 50%, need oxen)
+//   4b. industry  mines dig their deposit's ore; blacksmiths turn iron and wood into weapons
+//                 and armour (whichever the faction has less of)
 //   5. errands    a few residents visibly walk to another building, go inside, and come home
 //   6. rates      production per minute, for the top bar
 //
@@ -30,12 +37,19 @@ export const ECON_PERIOD_TICKS = 100;
 /** Base rates, per sim-minute (scaled by SIM_TUNABLES.productionScale). */
 export const RATES = {
   grainPerWheatField: 6,
-  millFoodPerWorker: 4,
-  foodPerGreensField: 4,
-  /** Cattle a butcher worker slaughters per sim-minute, and the food each one gives. */
+  millGrainPerWorker: 4,
+  vegPerGreensField: 4,
+  /** Cattle a butcher worker slaughters per sim-minute, and the meat each one gives. */
   butcherPerWorker: 0.5,
-  foodPerCow: 12,
+  meatPerCow: 12,
+  /** Food each person eats per sim-minute, split across the foods of their diet. */
   foodPerPerson: 0.1,
+  /** Ore a miner digs per sim-minute. */
+  orePerMiner: 1.5,
+  /** Weapons or armour a smith makes per sim-minute; each takes 1 iron and 0.5 wood. */
+  smithPerWorker: 0.5,
+  /** Chance per resident per sim-second of leaving a starving house. */
+  starveLeave: 0.002,
   logsPerChop: 10,
   chopSeconds: 6,
   /** Chance per house per sim-second that a new resident moves in (if there is food). */
@@ -47,29 +61,46 @@ interface Visit { personHome: number; target: number; until: number }
 export interface EconStats {
   population: number;
   employed: number;
+  /** Soldiers and archers alive. */
+  soldiers: number;
+  /** Share of last minute's food need that was met (0..1). */
+  fed: number;
   /** Net change per sim-minute, per resource. */
   rates: Record<ResourceKey, number>;
 }
+
+const zeroes = (): Record<ResourceKey, number> => Object.fromEntries(RESOURCES.map((r) => [r, 0])) as Record<ResourceKey, number>;
 
 export class Economy {
   private visits: Visit[] = [];
   /** Hexes where trees were felled: when each next regrows one step, and how dense it was. */
   private regrow = new Map<number, { at: number; max: number }>();
-  private fieldCache: { version: number; greens: number[]; wheat: number[] } | null = null;
+  /** Field hexes, and the faction of the nearest settlement (within 8) for vegetable fields. */
+  private fieldCache: { version: number; greens: { i: number; faction: number }[]; wheat: number[] } | null = null;
   /** Herds of cattle: grazing, penning, feeding, breeding, ranchers' drives (herds.ts). */
   readonly herds: Herds;
   private byId = new Map<number, Building>();
   private byIdRef: Building[] | null = null;
   private byIdLen = -1;
-  private produced: Record<ResourceKey, number> = { wood: 0, gold: 0, copper: 0, iron: 0, food: 0, livestock: 0 };
-  stats: EconStats = { population: 0, employed: 0, rates: { wood: 0, gold: 0, copper: 0, iron: 0, food: 0, livestock: 0 } };
+  private produced: Record<ResourceKey, number>[];
+  /** Per faction (index = faction id). */
+  stats: EconStats[];
 
   constructor(private readonly sim: Simulation) {
     this.herds = new Herds(sim);
+    const nf = sim.world.factions.length;
+    this.produced = Array.from({ length: nf }, zeroes);
+    this.stats = Array.from({ length: nf }, () => ({ population: 0, employed: 0, soldiers: 0, fed: 1, rates: zeroes() }));
   }
 
   /** Record a resource used up outside production (for the per-minute rates). */
-  consumed(r: ResourceKey, v: number) { this.produced[r] -= v; }
+  consumed(r: ResourceKey, v: number, faction: number) { this.produced[faction][r] -= v; }
+
+  /** Add to a faction's stockpile and its production tally. */
+  gain(r: ResourceKey, v: number, faction: number) {
+    this.sim.stocks[faction][r] += v;
+    this.produced[faction][r] += v;
+  }
 
   building(id: number): Building | undefined {
     const list = this.sim.world.buildings;
@@ -88,38 +119,40 @@ export class Economy {
     if (sim.tick % ECON_PERIOD_TICKS !== 0) return;
     const dtMin = (ECON_PERIOD_TICKS * sim.dt) / 60; // sim-minutes per economy step
     const scale = SIM_TUNABLES.productionScale;
-    this.produced = { wood: 0, gold: 0, copper: 0, iron: 0, food: 0, livestock: 0 };
-    const herd0 = this.herds.total();
+    for (const p of this.produced) for (const r of RESOURCES) p[r] = 0;
+    const factions = sim.world.factions;
+    const herd0 = factions.map((f) => this.herds.total(f.id));
     this.labour();
     this.people(dtMin);
     this.farming(dtMin * scale);
     this.timber(dtMin * scale);
+    this.industry(dtMin * scale);
     this.herds.step(dtMin);
     this.butchers(dtMin * scale);
     this.errands();
     this.regrowth();
-    // Livestock is exactly the sum of herd sizes (draft animals are a 'working' herd).
-    sim.stock.livestock = this.herds.total();
-    this.produced.livestock = sim.stock.livestock - herd0;
-    // Rates: smooth over about half a minute.
-    const k = Math.min(1, dtMin * 2);
-    for (const r of RESOURCES) {
-      this.stats.rates[r] += ((this.produced[r] / dtMin) - this.stats.rates[r]) * k;
+    const k = Math.min(1, dtMin * 2); // rates: smooth over about half a minute
+    for (const f of factions) {
+      // Livestock is exactly the sum of the faction's herd sizes (draft animals are a 'working' herd).
+      sim.stocks[f.id].livestock = this.herds.total(f.id);
+      this.produced[f.id].livestock = sim.stocks[f.id].livestock - herd0[f.id];
+      const st = this.stats[f.id];
+      for (const r of RESOURCES) st.rates[r] += ((this.produced[f.id][r] / dtMin) - st.rates[r]) * k;
     }
   }
 
   // ---- 1. Labour ------------------------------------------------------------------
   private labour() {
-    const w = this.sim.world;
+    const sim = this.sim, w = sim.world;
     const pools = new Map<number, number>();
-    let population = 0, employed = 0;
+    for (const st of this.stats) { st.population = 0; st.employed = 0; }
     for (const b of w.buildings) {
       if (BUILDING_TYPES[b.kind].residents === 0) continue;
-      population += b.residents;
+      this.stats[sim.factionOf(b)].population += b.residents;
       pools.set(b.settlement, (pools.get(b.settlement) ?? 0) + b.residents);
     }
-    // Half of residents can work. Mills first (food), then woodcutters, then sawmills.
-    const order = { mill: 0, ranch: 1, butcher: 2, woodcutter: 3, sawmill: 4, none: 9 } as const;
+    // Half of residents can work. Food first, then ore and arms, then timber.
+    const order = { mill: 0, ranch: 1, butcher: 2, mine: 3, smith: 4, woodcutter: 5, sawmill: 6, castle: 9, none: 9 } as const;
     const jobs = w.buildings.filter((b) => BUILDING_TYPES[b.kind].jobs > 0)
       .sort((a, b) => order[BUILDING_TYPES[a.kind].industry] - order[BUILDING_TYPES[b.kind].industry] || a.id - b.id);
     const left = new Map<number, number>();
@@ -128,24 +161,38 @@ export class Economy {
       const avail = b.settlement >= 0 ? (left.get(b.settlement) ?? 0) : 0;
       b.workers = Math.min(BUILDING_TYPES[b.kind].jobs, avail);
       left.set(b.settlement, avail - b.workers);
-      employed += b.workers;
+      this.stats[sim.factionOf(b)].employed += b.workers;
     }
-    this.stats.population = population;
-    this.stats.employed = employed;
   }
 
   // ---- 2. People ------------------------------------------------------------------
   private people(dtMin: number) {
-    const sim = this.sim;
-    const eat = this.stats.population * RATES.foodPerPerson * dtMin;
-    sim.stock.food = Math.max(0, sim.stock.food - eat);
-    this.produced.food -= eat;
-    if (sim.stock.food <= 0) return; // nobody moves in while there is no food
-    for (const b of sim.world.buildings) {
+    const sim = this.sim, w = sim.world;
+    // Each faction eats from the foods of its race's diet, in proportion to what it has.
+    for (const f of w.factions) {
+      const stock = sim.stocks[f.id];
+      const diet = RACES[f.race].diet;
+      const need = this.stats[f.id].population * RATES.foodPerPerson * dtMin;
+      const have = diet.reduce((a, d) => a + stock[d], 0);
+      const take = Math.min(need, have);
+      for (const d of diet) {
+        const v = have > 0 ? take * (stock[d] / have) : 0;
+        stock[d] -= v;
+        this.produced[f.id][d] -= v;
+      }
+      this.stats[f.id].fed = need > 0 ? take / need : 1;
+    }
+    for (const b of w.buildings) {
       const cap = BUILDING_TYPES[b.kind].residents;
-      if (b.residents < cap && b.settlement >= 0 && sim.rng() < RATES.moveInChance * (cap - b.residents)) {
+      if (!cap || b.settlement < 0) continue;
+      const f = sim.factionOf(b);
+      const fed = this.stats[f].fed;
+      if (fed >= 0.999 && b.residents < cap && sim.rng() < RATES.moveInChance * RACES[w.factions[f].race].growth * (cap - b.residents)) {
         b.residents++;
         b.inside++;
+      } else if (fed < 0.5 && b.residents > 0 && sim.rng() < RATES.starveLeave * b.residents * (1 - fed)) {
+        b.residents--; // starving: someone leaves (or dies)
+        b.inside = Math.max(0, b.inside - 1);
       }
     }
   }
@@ -154,12 +201,19 @@ export class Economy {
   private fields() {
     const w = this.sim.world;
     if (this.fieldCache && this.fieldCache.version === this.sim.worldVersion) return this.fieldCache;
-    const greens: number[] = [], wheat: number[] = [];
+    const greens: { i: number; faction: number }[] = [], wheat: number[] = [];
     // Rebuilt only when the world changes (a command), not per step.
     for (let i = 0; i < w.n; i++) {
       const u = w.landUse[i];
-      if (u === LAND_USE.GREENS) greens.push(i);
-      else if (u === LAND_USE.WHEAT) wheat.push(i);
+      if (u === LAND_USE.WHEAT) wheat.push(i);
+      else if (u === LAND_USE.GREENS) {
+        let faction = -1, best = 9;
+        for (const st of w.settlements) {
+          const d = hexDistance(w.col(st.center), w.row(st.center), w.col(i), w.row(i));
+          if (d < best) { best = d; faction = st.faction; }
+        }
+        if (faction >= 0) greens.push({ i, faction });
+      }
     }
     this.fieldCache = { version: this.sim.worldVersion, greens, wheat };
     return this.fieldCache;
@@ -182,27 +236,45 @@ export class Economy {
       if (best) best.store.grain = Math.min(BUILDING_TYPES[best.kind].storeCap, (best.store.grain ?? 0) + RATES.grainPerWheatField * dt);
     }
     for (const m of mills) {
-      const milled = Math.min(m.store.grain ?? 0, m.workers * RATES.millFoodPerWorker * dt);
+      const milled = Math.min(m.store.grain ?? 0, m.workers * RATES.millGrainPerWorker * dt);
       m.store.grain = (m.store.grain ?? 0) - milled;
-      this.gain('food', milled);
+      this.gain('grain', milled, sim.factionOf(m));
     }
-    this.gain('food', f.greens.length * RATES.foodPerGreensField * dt);
+    for (const g of f.greens) this.gain('veg', RATES.vegPerGreensField * dt, g.faction);
   }
 
-  // ---- Butchers: take cattle from the nearest herd, 12 food each -----------------
+  // ---- 4b. Industry: mines and blacksmiths ----------------------------------------
+  private industry(dt: number) {
+    const sim = this.sim, w = sim.world;
+    for (const b of w.buildings) {
+      const ind = BUILDING_TYPES[b.kind].industry;
+      if (b.workers === 0) continue;
+      const f = sim.factionOf(b);
+      if (ind === 'mine') {
+        const ore = DEPOSIT_RESOURCE[w.deposit[b.hex]];
+        if (ore) this.gain(ore, b.workers * RATES.orePerMiner * dt, f);
+      } else if (ind === 'smith') {
+        const stock = sim.stocks[f];
+        const make = Math.min(b.workers * RATES.smithPerWorker * dt, stock.iron, stock.wood / 0.5);
+        if (make <= 0) continue;
+        this.gain('iron', -make, f);
+        this.gain('wood', -make * 0.5, f);
+        this.gain(stock.weapons <= stock.armor ? 'weapons' : 'armor', make, f);
+      }
+    }
+  }
+
+  // ---- Butchers: take cattle from the faction's nearest herd, 12 meat each ---------
   private butchers(dt: number) {
-    for (const b of this.sim.world.buildings) {
+    const sim = this.sim;
+    for (const b of sim.world.buildings) {
       if (BUILDING_TYPES[b.kind].industry !== 'butcher' || b.workers === 0) continue;
+      const f = sim.factionOf(b);
       // A carcass part-way done is kept as a fraction (0..1) in the store.
       let due = (b.store.progress ?? 0) + b.workers * RATES.butcherPerWorker * dt;
-      while (due >= 1 && this.herds.take(b.hex, 6, 1) === 1) { due -= 1; this.gain('food', RATES.foodPerCow); }
+      while (due >= 1 && this.herds.take(b.hex, 6, 1, f) === 1) { due -= 1; this.gain('meat', RATES.meatPerCow, f); }
       b.store.progress = Math.min(due, 1);
     }
-  }
-
-  private gain(r: ResourceKey, v: number) {
-    this.sim.stock[r] += v;
-    this.produced[r] += v;
   }
 
   // ---- 4. Timber ------------------------------------------------------------------
@@ -219,15 +291,15 @@ export class Economy {
           let team = this.herds.workingHerd(b);
           const short = type.draftAnimals - (team?.size ?? 0);
           if (short > 0) {
-            const got = this.herds.take(b.hex, 6, short);
-            if (got > 0) { if (team) team.size += got; else team = this.herds.add(got, b.hex, b.id, 'working'); }
+            const got = this.herds.take(b.hex, 6, short, sim.factionOf(b));
+            if (got > 0) { if (team) team.size += got; else team = this.herds.add(got, b.hex, b.id, 'working', sim.factionOf(b)); }
           }
           b.store.animals = team?.size ?? 0;
           power = (b.store.animals ?? 0) / type.draftAnimals;
         }
         const sawn = Math.min(b.store.logs ?? 0, b.workers * (type.sawRate ?? 3) * power * dt);
         b.store.logs = (b.store.logs ?? 0) - sawn;
-        this.gain('wood', sawn * (type.timberYield ?? 1));
+        this.gain('wood', sawn * (type.timberYield ?? 1), sim.factionOf(b));
         // With nothing to saw, sawmill hands fell nearby trees themselves.
         if ((b.store.logs ?? 0) < RATES.logsPerChop) this.sendChoppers(b, Math.ceil(b.workers / 3));
       } else if (ind === 'woodcutter') {

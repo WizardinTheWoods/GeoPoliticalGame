@@ -87,6 +87,9 @@ flowchart LR
 | `sim/mapgen.ts` | One-time world generation (elevation → landform → water → climate → biome → forest → deposits → fertility + altitude map → settlements). Each stage draws from its own named seed stream. | — (fills a `World`) | `noise`, `rng`, `terrain`, `world`, `settlements` |
 | `sim/settlements.ts` | One-time settlement placement: site scoring; towns (cobbled cores of row houses), villages, hamlets; fields, windmills, woodcutter camps, sawmills, cattle pastures; roads between settlements | — (fills `World` lists and `road`/`landUse`/`cattle`) | `hex`, `movers`, `path`, `rng`, `terrain`, `buildings` |
 | `sim/buildings.ts` | `BUILDING_TYPES` table (residents, jobs, health, industry, slots, storage; sawmills add saw rate, timber yield, draft animals, needs-river), `Building` instances (stable id, residents, inside, workers, health, store), slot rules | — | — |
+| `sim/factions.ts` | `RACES` table (colour, strength, growth, diet, archer share and range) and the hostility pairs; `makeFactions()` (one faction per race; faction 0 = the player's humans) | — | `sim/*`, `render/*`, `ui/*` |
+| `sim/military.ts` | `Military`: recruitment (residents become soldiers/archers, equipped from stock), raids on the nearest hostile settlement, combat on a cadence with an 8-hex spatial grid; orcs gain meat from kills | next raid tick per settlement | `sim/*` |
+| `sim/caravans.ts` | `Caravans`: traders gather and merge into caravans (pooled capacity, size = `SIM_TUNABLES.caravanSize`), travel to a friendly settlement, deliver goods (foreign buyers pay gold) | — | `sim/*` |
 | `sim/herds.ts` | `Herds`: herd entities (size, hex, state, home), sparse grass map, grazing, ranchers' drives, penning and feeding, breeding and hunger, cart replacement, nearest-herd `take()`; herd snapshot | grass levels on grazed hexes | `sim/*` |
 | `sim/economy.ts` | `Economy`: arrivals of task movers (every tick) and the cadenced systems (every `ECON_PERIOD_TICKS`): labour, people, farming, timber, errands, regrowth, rates; building snapshot | visits in progress, regrowth queue, rates | `sim/*` |
 | `sim/terrain.ts` | **Tables**: landforms, water kinds, biomes (with the Azgaar matrix), deposits, `collectable()` | — | `resources` (types) |
@@ -139,7 +142,11 @@ Breaking this direction is how a codebase rots, so treat it as a lint rule.
 | Reachability per mover type | `Simulation.reach` cache | rebuilt lazily when `mapVersion` changes | on command |
 | Canal dig order | `Simulation.canalSeq` (sparse map) | `digCanal` | on command |
 | Movers (position, path, progress, health, cargo, task) | `Simulation.movers` | movement system; economy (tasks, spawning, despawning) | every tick |
-| Stockpile | `Simulation.stock` | commands (later: economy system) | on command (later: per tick) |
+| Stockpiles, one per faction | `Simulation.stocks` (`stock` = the player's) | economy, herds, military, caravans, commands | about once per sim-second |
+| Factions (race per civilisation) | `World.factions`; `Settlement.faction`, `Herd.faction`, `Mover.faction` | generation | once |
+| Soldiers, archers, caravans | `Simulation.movers` (`faction`, `equip`, `members`; tasks guard/raid/caravan) | military, caravans | every combat round (10 ticks) / every sim-second |
+| Next raid per settlement | `Military.nextRaid` | military | every sim-second |
+| Building list changed by a system | `Simulation.listsDirty` | `removeBuildings` (combat) | host resends lists, then clears it |
 | Clock (speed, tick length, accumulator) | `SimHost` / `Simulation.tickMs` | `clock` messages, pump | every wake-up |
 | Sim tunables | `SIM_TUNABLES` (worker copy is authoritative) | `tune` messages, between ticks | on dev-tool change |
 | Render tunables | `RENDER_TUNABLES` | dev tools, `?fps=` | on dev-tool change |
@@ -223,6 +230,23 @@ stateDiagram-v2
   state "drive" as D {
     [*] --> Driving: rancher takes a herd (herd.state = driven, cattle ride as cargo)
     Driving --> [*]: graze → grazing on fresh grass · pen → penned in the corral · cart → one ox becomes a new ox cart
+  }
+  state "guard" as G {
+    [*] --> Post: recruited from a house (resident−1), walks beside the settlement centre
+    Post --> Chase: enemy within range + 2 → walks toward it, fights in range
+    Chase --> Post: enemy gone → walks back
+  }
+  state "raid" as RD {
+    [*] --> March: garrison ≥ 4 sends half at the nearest hostile settlement (every raidMinutes)
+    March --> Fight: enemy unit or building in range → stops and attacks
+    Fight --> March: nothing in range → walks to the target's next building
+    March --> Home: target has no buildings left (or unreachable)
+    Home --> [*]: back on guard
+  }
+  state "caravan" as CV {
+    [*] --> Gather: trader waits at a settlement; same-faction traders there merge (members add up, cargo pooled)
+    Gather --> Travel: caravanSize reached or 20 s passed → loads its faction's most plentiful good
+    Travel --> Gather: at a friendly settlement → unloads into that faction's stock (foreign buyer pays gold)
   }
   state "raft" as R {
     [*] --> Float: camp beside a river whose flow passes a sawmill launches a raft
@@ -358,8 +382,11 @@ tick++
 2. movement  — every mover.advance(dt)
 3. economy   — arrivals of task movers (every tick, only movers that stopped)
                every ECON_PERIOD_TICKS (100 = 1 sim-second at 10 ms):
-               labour → people (eat, move in) → farming → timber → herds (grass, drives, feeding,
-               breeding, cart replacement) → butchers → errands → regrowth → rates
+               labour → people (each race eats its diet; fed houses fill, starving ones empty)
+               → farming → timber → industry (mines, blacksmiths) → herds (grass, drives, feeding,
+               breeding, cart replacement) → butchers → errands → regrowth → rates (per faction)
+4. military  — every sim-second: recruit, re-equip guards, raids; every 10 ticks: combat
+5. caravans  — every sim-second: spawn, merge, depart, arrive and trade
 (planned, in this order) construction · research · equip/train · expansion · combat · supply
                          · promotion
 ```
@@ -398,7 +425,7 @@ Measured in headless Chromium with **no GPU** (software rendering), 192×128 map
 |---|---|
 | World generation | ~100 ms, once |
 | Atlas build (≈300 small canvases) | once at startup |
-| Sim tick | ~0.05 ms (budget at 10 ms ticks and 4× speed: 2.5 ms; see DESIGN.md §3.6) |
+| Sim tick | ~0.05 ms with four factions at war (combat uses an 8-hex grid, not all-pairs) (budget at 10 ms ticks and 4× speed: 2.5 ms; see DESIGN.md §3.6) |
 | Frame draw | 0.1–0.2 ms (chunk blits + sprites) |
 | A* long path | ~6 ms on 1024×512 (see `bench/`). This is why routing is capped per tick and why trade routes will cache paths |
 
@@ -446,9 +473,17 @@ stateDiagram-v2
   Driven --> Penned: no fresh grass within 5 hexes of the corral
   Penned --> Driven: fresh grass has regrown nearby
   Grazing --> Grazing: eats grass (capacity = fertility × 100, regrowth ∝ fertility²); breeds if fed
-  Penned --> Penned: eats grain from nearby wheat fields, else food; breeds if fed
+  Penned --> Penned: eats grain from nearby wheat fields, else the faction's grain, then vegetables; breeds if fed
   Grazing --> [*]: taken by butchers or animal sawmills down to 0, or starved
 ```
 
 Livestock (`stock.livestock`) is set to the sum of herd sizes every economy step, so the counter
 and the herds on the map always agree.
+
+### Food and diets
+
+Three foods: **grain** (wheat fields → windmill → milled), **vegetables** (vegetable fields) and
+**meat** (butchers, 12 per cow; orcs also gain meat from kills). Each race eats only its diet,
+taking from those foods in proportion to what it has: orcs meat; dwarves meat and vegetables;
+humans and elves all three. Soil decides what can grow: each biome row in `terrain.ts` has
+`wheat`, `greens` and `grazing` flags (taiga: vegetables and grazing, no wheat).

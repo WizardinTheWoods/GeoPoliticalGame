@@ -8,6 +8,8 @@ export interface SpriteDef {
   palette: Readonly<Record<string, string>>;
 }
 
+import type { ResourceKey } from '../../sim/resources';
+
 const OUTLINE = '#1d1b22';
 
 // ---- People (12x16) -------------------------------------------------------------
@@ -234,7 +236,7 @@ export const TREES: readonly SpriteDef[] = [
 // ---- Resource icons (top bar + deposit markers) ---------------------------------
 const INGOT = ['...kkkk...', '..kLLLLk..', '.kLLLLLLk.', 'kMMMMMMMMk', 'kMMMMMMMDk', 'kDDDDDDDDk', '.kkkkkkkk.'];
 
-export const ICONS: Readonly<Record<'wood' | 'gold' | 'copper' | 'iron' | 'food' | 'livestock', SpriteDef>> = {
+export const ICONS: Readonly<Record<ResourceKey, SpriteDef>> = {
   livestock: {
     key: 'livestock', label: 'Livestock',
     rows: ['k........k', 'hk.kkkk.kh', '.kwwwwwwk.', '.kwkwwkwk.', '.kwwwwwwk.', '..kwppwk..', '..kppppk..', '...kkkk...'],
@@ -252,10 +254,30 @@ export const ICONS: Readonly<Record<'wood' | 'gold' | 'copper' | 'iron' | 'food'
   },
   copper: { key: 'copper', label: 'Copper', rows: INGOT, palette: { k: OUTLINE, L: '#f0a070', M: '#d07a42', D: '#9a5228' } },
   iron: { key: 'iron', label: 'Iron', rows: INGOT, palette: { k: OUTLINE, L: '#c9ced6', M: '#9aa2ad', D: '#6b7380' } },
-  food: {
-    key: 'food', label: 'Food',
-    rows: ['..kkkkkk..', '.kBBbBBbk.', 'kBbBBbBBBk', 'kBBBBBBBBk', 'kDDDDDDDDk', '.kkkkkkkk.'],
-    palette: { k: OUTLINE, B: '#d9963f', b: '#f0c070', D: '#a8682a' },
+  grain: {
+    key: 'grain', label: 'Grain',
+    rows: ['.k.k.k.k..', 'kYkYkYkYk.', 'kYYkYYkYk.', '.kYYYYYk..', '..kYYYk...', '...kSk....', '..kSSSk...', '.kS.S.Sk..', '.k..S..k..'],
+    palette: { k: OUTLINE, Y: '#e8c45a', S: '#c49a3a' },
+  },
+  veg: {
+    key: 'veg', label: 'Vegetables',
+    rows: ['...kGk....', '..kGgGk...', '.kgGkGgk..', '..kkOkk...', '..kOOOk...', '.kOOoOOk..', '.kOOOoOk..', '..kOOOk...', '...kOk....'],
+    palette: { k: OUTLINE, G: '#5fa53a', g: '#3f7f28', O: '#e8822e', o: '#c0601a' },
+  },
+  meat: {
+    key: 'meat', label: 'Meat',
+    rows: ['..kkkkk...', '.kRRrRRk..', 'kRRRRRrRk.', 'kRrRRRRRk.', 'kRRRRrRk..', '.kRRRRkwk.', '..kkkk.kwk', '.......kWk', '........k.'],
+    palette: { k: OUTLINE, R: '#c0503a', r: '#e07a5f', w: '#efe6d2', W: '#d8ccb2' },
+  },
+  weapons: {
+    key: 'weapons', label: 'Weapons',
+    rows: ['........kk', '.......kLk', '......kLk.', '.....kLk..', 'k...kLk...', 'kk.kLk....', '.kkLk.....', '..kGk.....', '.kGkGk....', 'kk...k....'],
+    palette: { k: OUTLINE, L: '#c9ced6', G: '#a8783a' },
+  },
+  armor: {
+    key: 'armor', label: 'Armour',
+    rows: ['kkkkkkkkk', 'kMLLLLLMk', 'kMLLMLLMk', 'kMLMMMLMk', 'kMLLMLLMk', '.kMLLLMk.', '.kMMLMMk.', '..kMMMk..', '...kMk...', '....k....'],
+    palette: { k: OUTLINE, L: '#c9ced6', M: '#7d8794' },
   },
 };
 

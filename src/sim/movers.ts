@@ -67,6 +67,15 @@ export class LandType extends MoverType {
   }
 }
 
+/** Wheeled land vehicles (ox carts): can't ford. They cross rivers and canals only on a bridge. */
+export class WheeledType extends LandType {
+  canEnter(world: World, i: number): boolean {
+    const t = world.terrain[i];
+    if (t === T.RIVER || t === T.CANAL) return world.road[i] === 1;
+    return super.canEnter(world, i);
+  }
+}
+
 /**
  * Capacity ladder: a trader on foot carries some, an ox cart more, river barges more again,
  * and sea ships the most. Crew = people needed to run it.
@@ -76,8 +85,14 @@ export const MOVER_TYPES = {
   herd: new LandType('herd', 'Herd and rancher', 30, 25, 0.7, 1),
   /** A townsperson on foot: errands between buildings, woodcutting trips. */
   person: new LandType('person', 'Person', 10, 10, 1.2, 0),
+  /** Traders travel in caravans: one mover with `members` traders, cargo capacity pooled. */
   trader: new LandType('trader', 'Trader', 25, 40, 1.5, 1),
-  cart: new LandType('cart', 'Ox cart', 40, 80, 1.1, 1),
+  /** Foot soldiers (melee: they hit the hex they stand on and its neighbours). */
+  soldier: new LandType('soldier', 'Soldier', 40, 0, 1.0, 0),
+  /** Archers shoot anything within their race's range (2 hexes, 3 for elves). */
+  archer: new LandType('archer', 'Archer', 30, 0, 1.0, 0),
+  /** Slow, heavy, and wheeled: bridges only. */
+  cart: new WheeledType('cart', 'Ox cart', 40, 80, 0.7, 1),
   riverBoat: new BoatType('riverBoat', 'River barge', 40, 120, 1.2, [WATER.FRESH], 2),
   ship: new BoatType('ship', 'Cog', 100, 300, 2.0, [WATER.SALT], 6),
   /** Logs lashed together and floated downstream to a sawmill. No crew: the river carries it. */
@@ -98,8 +113,20 @@ export type MoverTask =
   | { kind: 'chop'; home: number; forestHex: number; phase: 'go' | 'chopping' | 'return'; until: number }
   | { kind: 'haul'; from: number; to: number; phase: 'pickup' | 'deliver' }
   | { kind: 'raft'; from: number; to: number }
-  | { kind: 'drive'; herd: number; corral: number; purpose: 'graze' | 'pen' | 'cart'; dest: number };
-export const TASK_CODES = { none: 0, errand: 1, chop: 2, haul: 3, raft: 4, drive: 5 } as const;
+  | { kind: 'drive'; herd: number; corral: number; purpose: 'graze' | 'pen' | 'cart'; dest: number }
+  /** Soldiers: guard their settlement, or raid an enemy one and come home (military.ts). */
+  | { kind: 'guard'; home: number }
+  | { kind: 'raid'; home: number; target: number; phase: 'go' | 'return' }
+  /** Caravans: gather traders at a settlement, then travel to another and trade (caravans.ts). */
+  | { kind: 'caravan'; at: number; phase: 'gather' | 'travel'; until: number; dest: number };
+export const TASK_CODES = { none: 0, errand: 1, chop: 2, haul: 3, raft: 4, drive: 5, guard: 6, raid: 7, caravan: 8 } as const;
+
+/** Combat numbers per unit type. Archer range comes from the race (factions.ts). */
+export const UNIT_STATS: Partial<Record<string, { damage: number }>> = {
+  soldier: { damage: 8 },
+  archer: { damage: 5 },
+};
+export const EQUIP = { WEAPONS: 1, ARMOR: 2 } as const;
 
 export class Mover {
   health: number;
@@ -114,6 +141,12 @@ export class Mover {
   task: MoverTask | null = null;
   /** Settlement that owns it (ox carts), or -1. */
   owner = -1;
+  /** Faction it belongs to (soldiers, caravans), or -1. */
+  faction = -1;
+  /** Caravans: traders travelling together. Cargo capacity is pooled (capacity × members). */
+  members = 1;
+  /** Soldiers: EQUIP bits (weapons raise damage dealt, armour lowers damage taken). */
+  equip = 0;
 
   constructor(readonly id: number, readonly type: MoverType, public at: number) {
     this.health = type.maxHealth;
@@ -122,6 +155,10 @@ export class Mover {
   get state(): MoverState { return this.seg < this.path.length - 1 ? 'moving' : 'idle'; }
   get moving(): boolean { return this.state === 'moving'; }
   get next(): number { return this.moving ? this.path[this.seg + 1] : this.at; }
+  /** The hex `k` steps back along the path (for drawing a caravan strung out behind its head). */
+  back(k: number): number { return this.path.length ? this.path[Math.max(0, this.seg - k)] : this.at; }
+  /** Pooled cargo capacity in CU. */
+  get capacity(): number { return this.type.cargoCapacity * this.members; }
 
   get cargoUsed(): number {
     let s = 0;
@@ -131,7 +168,7 @@ export class Mover {
 
   /** Loads up to `amount` CU and returns how much fit. */
   load(res: CargoKey, amount: number): number {
-    const fit = Math.max(0, Math.min(amount, this.type.cargoCapacity - this.cargoUsed));
+    const fit = Math.max(0, Math.min(amount, this.capacity - this.cargoUsed));
     this.cargo[res] = (this.cargo[res] ?? 0) + fit;
     return fit;
   }

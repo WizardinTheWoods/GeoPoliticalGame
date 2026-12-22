@@ -516,14 +516,18 @@ hexes)**, profile, then scale up.
 | Map size | TBD by profiling. Start at 512×256 (the current default is 192×128 while the art is reviewed). |
 | Rendering | **Canvas 2D (works without a GPU)**. WebGL is an optional later backend. |
 | Water | Hexes are **fresh or salt**. Rivers and lakes are fresh water hexes. **Canals** are built fresh water that irrigates. |
-| Movers | One base with **health + cargo capacity (CU)**: trader 40, barge 120, cog 300. All pathfind. Trade routes form when the trade lever is on. |
+| Movers | One base with **health + cargo capacity (CU)**: trader 40, barge 120, cog 300. All pathfind. Ox carts are wheeled and slow: they cross rivers and canals only on bridges. Trade routes form when the trade lever is on. |
 | Sim clock | **Fixed 10 ms tick** (adjustable), one clock, systems run in order. No per-entity loops. |
 | World data | Landform + biome (Azgaar-style matrix) + features, generated once. Rich data, no per-tick cost. |
 | Zoom | Wheel ≈ 30% per notch, or type a whole-number level 1–100. |
 | Look | Hexes are the rules grid, not the picture: ground is baked per pixel with organic borders, hill shading from the altitude map, 3/4-view props with shadows (Valdrin / RollerCoaster Tycoon feel, our own art). Grid shown on demand. |
 | Magic | No global magic setting and no magic biomes. Magic lives in sub-game layers (e.g. mountain interiors). |
 | Sawmills | Two kinds. Water sawmill: beside a river, 5 logs per worker a minute, 90% become timber. Animal sawmill: anywhere, needs 2 draft animals from nearby herds, 2 logs per worker a minute, 50% become timber. |
-| Livestock | A resource: the cattle head count. Herds breed on pastures; butchers turn cattle into food (12 each). |
+| Livestock | A resource: the cattle head count (sum of herd sizes). Ranchers move herds between pastures and corrals; butchers turn cattle into meat (12 each). |
+| Foods and diets | Grain, vegetables, meat. Orcs eat only meat; dwarves meat and vegetables; humans and elves all three. Biomes decide what grows (taiga: vegetables and grazing, no wheat). |
+| Factions | One civilisation per race, each with its own stockpile. Same building types for all; the art differs (elven tree houses, orc huts, dwarf stone houses). Dwarves build castles into mountains. |
+| War | Settlements recruit soldiers and archers from residents. Archers reach 2 hexes (elves 3). Blacksmiths make weapons (+50% damage) and armour (−40% damage taken) from iron and wood. Elves and dwarves fight each other; orcs fight humans and elves, and eat what they kill. |
+| Caravans | Traders merge into caravans of up to `caravanSize` (tunable, default 6): one mover, pooled cargo. Drawn 3 traders per hex, strung out over the hexes behind. |
 | Race homelands | Ordinary terrain: elves in large forests, orcs in savanna and swamps, dwarves in mountains and hills, humans anywhere. Used for civ spawn locations. |
 | Order of work | **Core systems before politics.** Political capital and stability come after the core loop. |
 

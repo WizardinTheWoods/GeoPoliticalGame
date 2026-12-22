@@ -14,10 +14,13 @@ export const BUILDING = {
   ANIMAL_SAWMILL: 7,
   BUTCHER: 8,
   CORRAL: 9,
+  BLACKSMITH: 10,
+  MINE: 11,
+  CASTLE: 12,
 } as const;
 export type BuildingKind = (typeof BUILDING)[keyof typeof BUILDING];
 
-export type Industry = 'none' | 'mill' | 'sawmill' | 'woodcutter' | 'butcher' | 'ranch';
+export type Industry = 'none' | 'mill' | 'sawmill' | 'woodcutter' | 'butcher' | 'ranch' | 'smith' | 'mine' | 'castle';
 export type StoreKey = 'logs' | 'grain' | 'animals' | 'progress';
 
 export interface BuildingType {
@@ -39,6 +42,10 @@ export interface BuildingType {
   draftAnimals?: number;
   /** Sawmills: must be built beside a river (water wheel). */
   needsRiver?: boolean;
+  /** Where it may stand: 'mountain' (castles) or on an ore 'deposit' (mines). Default: flat land or hills. */
+  site?: 'mountain' | 'deposit';
+  /** Damage taken by defenders standing beside it is multiplied by this (castles). */
+  defense?: number;
 }
 
 export const BUILDING_TYPES: readonly BuildingType[] = [
@@ -53,6 +60,12 @@ export const BUILDING_TYPES: readonly BuildingType[] = [
   { name: 'Butcher', residents: 0, jobs: 2, maxHealth: 60, industry: 'butcher', slots: [1, 2], storeCap: 10 },
   /** Ranchers work here: they drive the corral's herds to grass, pen and feed them, and bring oxen for new carts. Holds 25 head. */
   { name: 'Corral', residents: 0, jobs: 2, maxHealth: 60, industry: 'ranch', slots: [0], storeCap: 100 },
+  /** Turns iron and wood into weapons and armour. */
+  { name: 'Blacksmith', residents: 0, jobs: 3, maxHealth: 80, industry: 'smith', slots: [1, 2], storeCap: 0 },
+  /** Digs the ore of the deposit it stands on (copper, iron or gold). */
+  { name: 'Mine', residents: 0, jobs: 5, maxHealth: 80, industry: 'mine', slots: [0], storeCap: 0, site: 'deposit' },
+  /** A hold carved into a mountain: houses a garrison and halves the damage its defenders take. */
+  { name: 'Castle', residents: 16, jobs: 0, maxHealth: 600, industry: 'castle', slots: [0], storeCap: 0, site: 'mountain', defense: 0.5 },
 ];
 
 /**

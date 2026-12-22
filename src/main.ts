@@ -101,6 +101,13 @@ const topbar = new TopBar(document.getElementById('topbar')!, {
     markActiveTool(toolsMenu, t);
     applyGrid();
   },
+  onFaction: (f) => {
+    if (!view) return;
+    const st = view.settlements.find((x) => x.faction === f && x.tier === 2) ?? view.settlements.find((x) => x.faction === f);
+    if (!st) return;
+    const c = st.center % view.w, r = (st.center / view.w) | 0;
+    cam.centerOn(hexX(c, r) + HEX_W / 2, hexY(r) + HEX_H / 2, canvas.clientWidth, canvas.clientHeight);
+  },
   onToolsMenu: () => toggleTools(),
   onDev: () => devEl.classList.toggle('hidden'),
   onFertility: (on) => renderer?.setFertilityOverlay(on),
@@ -128,12 +135,14 @@ function onSimMessage(m: FromWorker) {
       cam.centerOn(hexX(c, r) + HEX_W / 2, hexY(r) + HEX_H / 2, canvas.clientWidth, canvas.clientHeight);
       status.textContent = `seed ${m.seed} · ${m.w}×${m.h} hexes · generated in ${m.genMs.toFixed(0)} ms`;
       world = { seed: m.seed, w: m.w, h: m.h };
+      topbar.setFactions(m.factions);
+      moverPanel.factions = m.factions;
       break;
     }
     case 'tick':
       movers = { data: m.movers, receivedAt: performance.now() };
       lastTick = m;
-      topbar.setStock(m.stock, m.rates, m.population);
+      topbar.setStock(m.factions);
       moverPanel.update(m.movers);
       buildingPanel.update(m.buildings);
       renderer?.setBuildingState(m.buildings);
@@ -238,7 +247,12 @@ function hoverTip(cx: number, cy: number) {
       if (movers.data[o + MS.ID] !== m) continue;
       const type = MOVER_TYPES[MOVER_KEYS[movers.data[o + MS.TYPE]]];
       const used = movers.data[o + MS.USED], cap = movers.data[o + MS.CAPACITY];
-      showTipAt(`${type.name}\nCargo ${Math.round(used)} / ${cap} CU\nClick for details`, cx, cy);
+      const fac = movers.data[o + MS.FACTION], members = movers.data[o + MS.MEMBERS];
+      const who = fac >= 0 && view.factions[fac] ? `${view.factions[fac].name} · ` : '';
+      const line = type.key === 'soldier' || type.key === 'archer'
+        ? `${who}health ${Math.round(movers.data[o + MS.HEALTH])} / ${movers.data[o + MS.MAX_HEALTH]}`
+        : `${who}${members > 1 ? `caravan of ${members} · ` : ''}cargo ${Math.round(used)} / ${cap} CU`;
+      showTipAt(`${type.name}\n${line}\nClick for details`, cx, cy);
       return;
     }
   }

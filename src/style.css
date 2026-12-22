@@ -112,3 +112,9 @@ button, .res { white-space: nowrap; }
 }
 #tip strong { color: var(--accent); font-size: 12px; }
 #tip span { color: var(--text); }
+
+#faction-view {
+  background: var(--panel, #141c2a); color: var(--text); border: 1px solid #3a4a62; border-radius: 4px;
+  font: inherit; font-size: 12px; padding: 2px 4px; margin-right: 6px;
+}
+.res.starving .res-val { color: #ff7a6a; }

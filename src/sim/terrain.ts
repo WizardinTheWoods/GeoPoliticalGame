@@ -89,22 +89,26 @@ export interface BiomeDef {
   readonly colors: readonly [string, string, string, string];
   /** Desert-like: fresh water raises fertility to the irrigated level instead of adding a bonus. */
   readonly arid: boolean;
+  /** Soil: can wheat be sown here, can vegetables, can cattle graze. */
+  readonly wheat: boolean;
+  readonly greens: boolean;
+  readonly grazing: boolean;
 }
 
 export const BIOMES: readonly BiomeDef[] = [
-  { id: B.MARINE, name: 'Marine', fertility: 0, moveCost: Infinity, forest: [0, 0], tree: 'none', detail: 'none', colors: ['#2b5d8a', '#285885', '#2f6391', '#5d8fc0'], arid: false },
-  { id: B.HOT_DESERT, name: 'Hot desert', fertility: 0.05, moveCost: 2.5, forest: [0, 0], tree: 'none', detail: 'dunes', colors: ['#e2c886', '#dcc17c', '#e8d193', '#c4a85f'], arid: true },
-  { id: B.COLD_DESERT, name: 'Cold desert', fertility: 0.12, moveCost: 2, forest: [0, 0], tree: 'none', detail: 'cracks', colors: ['#b9b38a', '#b2ac82', '#c0ba92', '#8f8a66'], arid: true },
-  { id: B.SAVANNA, name: 'Savanna', fertility: 0.45, moveCost: 1.2, forest: [0, 1], tree: 'acacia', detail: 'grass', colors: ['#c2b860', '#bab05a', '#cac067', '#9a9244'], arid: false },
-  { id: B.GRASSLAND, name: 'Grassland', fertility: 0.7, moveCost: 1, forest: [0, 1], tree: 'broadleaf', detail: 'grass', colors: ['#7fae4a', '#79a746', '#85b54f', '#5e8c35'], arid: false },
-  { id: B.TROPICAL_SEASONAL_FOREST, name: 'Tropical seasonal forest', fertility: 0.6, moveCost: 1.5, forest: [1, 2], tree: 'acacia', detail: 'grass', colors: ['#8fb540', '#88ad3c', '#96bc46', '#6b8f2c'], arid: false },
-  { id: B.TEMPERATE_FOREST, name: 'Temperate deciduous forest', fertility: 0.75, moveCost: 1.5, forest: [2, 3], tree: 'broadleaf', detail: 'grass', colors: ['#5c9a3c', '#58943a', '#62a142', '#457d2e'], arid: false },
-  { id: B.TROPICAL_RAINFOREST, name: 'Tropical rainforest', fertility: 0.55, moveCost: 2, forest: [3, 3], tree: 'broadleaf', detail: 'grass', colors: ['#4f9a32', '#4a922f', '#56a237', '#3a7a24'], arid: false },
-  { id: B.TEMPERATE_RAINFOREST, name: 'Temperate rainforest', fertility: 0.6, moveCost: 2, forest: [3, 3], tree: 'conifer', detail: 'grass', colors: ['#3f7f45', '#3b7841', '#448749', '#2f6234'], arid: false },
-  { id: B.TAIGA, name: 'Taiga', fertility: 0.25, moveCost: 2, forest: [2, 3], tree: 'snowConifer', detail: 'snow', colors: ['#5d7a4c', '#587347', '#638151', '#e8eef2'], arid: false },
-  { id: B.TUNDRA, name: 'Tundra', fertility: 0.08, moveCost: 2.5, forest: [0, 0], tree: 'none', detail: 'snow', colors: ['#9a8a68', '#938362', '#a1916f', '#e8eef2'], arid: false },
-  { id: B.GLACIER, name: 'Glacier', fertility: 0, moveCost: Infinity, forest: [0, 0], tree: 'none', detail: 'none', colors: ['#dfeef3', '#d6e8ee', '#e8f4f7', '#b8d4de'], arid: false },
-  { id: B.WETLAND, name: 'Wetland', fertility: 0.35, moveCost: 3, forest: [1, 1], tree: 'broadleaf', detail: 'reeds', colors: ['#4c8a5a', '#478354', '#529160', '#7fb0a0'], arid: false },
+  { id: B.MARINE, name: 'Marine', fertility: 0, moveCost: Infinity, forest: [0, 0], tree: 'none', detail: 'none', colors: ['#2b5d8a', '#285885', '#2f6391', '#5d8fc0'], arid: false, wheat: false, greens: false, grazing: false },
+  { id: B.HOT_DESERT, name: 'Hot desert', fertility: 0.05, moveCost: 2.5, forest: [0, 0], tree: 'none', detail: 'dunes', colors: ['#e2c886', '#dcc17c', '#e8d193', '#c4a85f'], arid: true, wheat: false, greens: false, grazing: false },
+  { id: B.COLD_DESERT, name: 'Cold desert', fertility: 0.12, moveCost: 2, forest: [0, 0], tree: 'none', detail: 'cracks', colors: ['#b9b38a', '#b2ac82', '#c0ba92', '#8f8a66'], arid: true, wheat: false, greens: true, grazing: true },
+  { id: B.SAVANNA, name: 'Savanna', fertility: 0.45, moveCost: 1.2, forest: [0, 1], tree: 'acacia', detail: 'grass', colors: ['#c2b860', '#bab05a', '#cac067', '#9a9244'], arid: false, wheat: true, greens: true, grazing: true },
+  { id: B.GRASSLAND, name: 'Grassland', fertility: 0.7, moveCost: 1, forest: [0, 1], tree: 'broadleaf', detail: 'grass', colors: ['#7fae4a', '#79a746', '#85b54f', '#5e8c35'], arid: false, wheat: true, greens: true, grazing: true },
+  { id: B.TROPICAL_SEASONAL_FOREST, name: 'Tropical seasonal forest', fertility: 0.6, moveCost: 1.5, forest: [1, 2], tree: 'acacia', detail: 'grass', colors: ['#8fb540', '#88ad3c', '#96bc46', '#6b8f2c'], arid: false, wheat: true, greens: true, grazing: true },
+  { id: B.TEMPERATE_FOREST, name: 'Temperate deciduous forest', fertility: 0.75, moveCost: 1.5, forest: [2, 3], tree: 'broadleaf', detail: 'grass', colors: ['#5c9a3c', '#58943a', '#62a142', '#457d2e'], arid: false, wheat: true, greens: true, grazing: true },
+  { id: B.TROPICAL_RAINFOREST, name: 'Tropical rainforest', fertility: 0.55, moveCost: 2, forest: [3, 3], tree: 'broadleaf', detail: 'grass', colors: ['#4f9a32', '#4a922f', '#56a237', '#3a7a24'], arid: false, wheat: false, greens: true, grazing: false },
+  { id: B.TEMPERATE_RAINFOREST, name: 'Temperate rainforest', fertility: 0.6, moveCost: 2, forest: [3, 3], tree: 'conifer', detail: 'grass', colors: ['#3f7f45', '#3b7841', '#448749', '#2f6234'], arid: false, wheat: true, greens: true, grazing: true },
+  { id: B.TAIGA, name: 'Taiga', fertility: 0.25, moveCost: 2, forest: [2, 3], tree: 'snowConifer', detail: 'snow', colors: ['#5d7a4c', '#587347', '#638151', '#e8eef2'], arid: false, wheat: false, greens: true, grazing: true },
+  { id: B.TUNDRA, name: 'Tundra', fertility: 0.08, moveCost: 2.5, forest: [0, 0], tree: 'none', detail: 'snow', colors: ['#9a8a68', '#938362', '#a1916f', '#e8eef2'], arid: false, wheat: false, greens: false, grazing: true },
+  { id: B.GLACIER, name: 'Glacier', fertility: 0, moveCost: Infinity, forest: [0, 0], tree: 'none', detail: 'none', colors: ['#dfeef3', '#d6e8ee', '#e8f4f7', '#b8d4de'], arid: false, wheat: false, greens: false, grazing: false },
+  { id: B.WETLAND, name: 'Wetland', fertility: 0.35, moveCost: 3, forest: [1, 1], tree: 'broadleaf', detail: 'reeds', colors: ['#4c8a5a', '#478354', '#529160', '#7fb0a0'], arid: false, wheat: false, greens: true, grazing: false },
 ];
 
 // Rows: moisture band 0 (dry) .. 4 (wet). Columns: 20 - temperature °C, clamped 0..25.
@@ -138,7 +142,7 @@ export const DEPOSIT_RESOURCE = [null, 'copper', 'iron', 'gold'] as const;
 export function collectable(terrain: number, fertility: number, forest: number, deposit: number): ResourceKey[] {
   if (!isLand(terrain)) return [];
   const out: ResourceKey[] = [];
-  if (fertility >= 0.2) out.push('food');
+  if (fertility >= 0.2) out.push('grain', 'veg');
   if (forest > 0) out.push('wood');
   const dep = DEPOSIT_RESOURCE[deposit];
   if (dep) out.push(dep);

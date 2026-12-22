@@ -162,7 +162,7 @@ describe('canal channels', () => {
     let cur = range(w.n).find((i) => free(i) && w.hasFreshNeighbor(i))!;
     const chain: number[] = [];
     for (let k = 0; k < 6; k++) {
-      sim.stock.wood = 999; sim.stock.food = 999;
+      sim.stock.wood = 999; sim.stock.grain = 999;
       expect(sim.apply({ kind: 'digCanal', i: cur }).ok).toBe(true);
       chain.push(cur);
       const next = Array.from(w.nbr.subarray(cur * 6, cur * 6 + 6)).find((j) => j >= 0 && free(j));

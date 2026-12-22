@@ -5,6 +5,7 @@ import { hexRangeFor, type GroundContext } from './ground';
 import { HEX_H, HEX_W, hexX, hexY } from './hexgeom';
 import type { Prop, PropAtlas } from './sprites/props';
 import type { WorldView } from './worldView';
+import type { RaceKey } from '../sim/factions';
 import { RENDER_TUNABLES } from './tunables';
 
 // Static props baked into chunks: trees, bushes, boulders, ore outcrops and buildings.
@@ -19,9 +20,16 @@ export const SLOTS: readonly [number, number][] = [
   [-10, -1], [-3, -1], [4, -1], [11, -1], [-10, 9], [-3, 9], [4, 9], [11, 9],
 ];
 
-/** The sprite for a building. */
-export function buildingProp(a: PropAtlas, kind: number, variant: number): Prop {
+/** The sprite for a building. Elves, orcs and dwarves build their homes in their own style. */
+export function buildingProp(a: PropAtlas, kind: number, variant: number, race: RaceKey = 'human'): Prop {
+  if (race !== 'human') {
+    if (kind === BUILDING.ROW_HOUSE) return a.raceRow[race][variant % 8];
+    if (kind === BUILDING.HOUSE_SMALL || kind === BUILDING.HOUSE || kind === BUILDING.HOUSE_LARGE) return a.raceHouse[race][kind][variant % 8];
+  }
   switch (kind) {
+    case BUILDING.CASTLE: return a.castle[variant % a.castle.length];
+    case BUILDING.BLACKSMITH: return a.blacksmith[variant % a.blacksmith.length];
+    case BUILDING.MINE: return a.mine[variant % a.mine.length];
     case BUILDING.WINDMILL: return a.windmill[variant % a.windmill.length];
     case BUILDING.SAWMILL: return a.sawmill[variant % a.sawmill.length];
     case BUILDING.ANIMAL_SAWMILL: return a.animalSawmill[variant % a.animalSawmill.length];
@@ -73,7 +81,7 @@ export function propsForHex(view: WorldView, g: GroundContext, a: PropAtlas, i: 
     for (const bi of bs) {
       const b = view.buildings[bi];
       const [ox, oy] = SLOTS[b.slot];
-      out.push({ prop: buildingProp(a, b.kind, b.variant), x: Math.round(cx + ox), y: Math.round(cy + oy) });
+      out.push({ prop: buildingProp(a, b.kind, b.variant, view.raceOf(b)), x: Math.round(cx + ox), y: Math.round(cy + oy) });
     }
     return out;
   }

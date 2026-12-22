@@ -3,6 +3,7 @@ import { BIOMES, T, TERRAIN, isFresh, isLand, type WaterKind } from './terrain';
 import type { Road, Settlement } from './settlements';
 import type { Building } from './buildings';
 import type { Herd } from './herds';
+import { makeFactions, type Faction } from './factions';
 
 /**
  * Tier-0 "field" state: one entry per hex, stored as typed arrays (struct-of-arrays).
@@ -38,6 +39,8 @@ export class World {
   nextBuildingId = 0;
   /** Herds of cattle (entities). The livestock resource is the sum of their sizes. */
   herds: Herd[] = [];
+  /** Civilisations, one per race (factions.ts). Settlements belong to one. */
+  readonly factions: Faction[] = makeFactions();
   nextHerdId = 0;
   readonly nbr: Int32Array;
   settlements: Settlement[] = [];

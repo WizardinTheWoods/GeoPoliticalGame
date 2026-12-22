@@ -1,4 +1,6 @@
-import { RESOURCES, RESOURCE_INFO, type Stockpile } from '../sim/resources';
+import { RESOURCES, RESOURCE_INFO } from '../sim/resources';
+import { RACES, type Faction } from '../sim/factions';
+import type { FactionTick } from '../sim/protocol';
 import { makeSprite } from '../render/sprites/pixel';
 import { ICONS } from '../render/sprites/defs';
 import { parseZoomLevel } from './zoomLevel';
@@ -17,9 +19,11 @@ export interface TopBarHandlers {
   onZoomLevel(level: number): void;
   onSpeed(speed: number): void;
   onError(message: string): void;
+  /** The player picked a civilisation to view. */
+  onFaction(f: number): void;
 }
 
-/** Resource bar (wood, gold, copper, iron, food), speed, zoom level and tool buttons. */
+/** Faction picker, resource bar (that faction's stockpile), speed, zoom level and tool buttons. */
 export class TopBar {
   private values = new Map<string, HTMLElement>();
   private inspectBtn!: HTMLButtonElement;
@@ -30,6 +34,11 @@ export class TopBar {
   fertility = false;
   speed = 1;
   private popEl: HTMLElement | null = null;
+  private popItem: HTMLElement | null = null;
+  private armyEl: HTMLElement | null = null;
+  private factionSel: HTMLSelectElement;
+  /** Faction whose stockpile the bar shows. */
+  viewFaction = 0;
 
   constructor(root: HTMLElement, private h: TopBarHandlers) {
     root.innerHTML = '';
@@ -62,7 +71,22 @@ export class TopBar {
     this.popEl.className = 'res-val';
     this.popEl.textContent = '–';
     pop.append(popName, this.popEl);
-    res.prepend(pop);
+    this.popItem = pop;
+    const army = document.createElement('div');
+    army.className = 'res';
+    army.dataset.tip = 'Soldiers and archers\nRecruited from residents. Weapons raise the damage they deal; armour lowers the damage they take.';
+    const armyIcon = makeSprite(ICONS.weapons, 2);
+    armyIcon.className = 'icon';
+    this.armyEl = document.createElement('span');
+    this.armyEl.className = 'res-val';
+    this.armyEl.textContent = '–';
+    army.append(armyIcon, this.armyEl);
+    this.factionSel = document.createElement('select');
+    this.factionSel.id = 'faction-view';
+    this.factionSel.dataset.tip = 'Civilisation\nWhose stockpile and people the bar shows; picking one also flies to its capital. You play the Humans; the others are AI.';
+    this.factionSel.addEventListener('change', () => { this.viewFaction = Number(this.factionSel.value); h.onFaction(this.viewFaction); this.factionSel.blur(); });
+    this.factionSel.addEventListener('keydown', (e) => e.stopPropagation());
+    res.prepend(this.factionSel, pop, army);
     const tools = document.createElement('div');
     tools.className = 'tools';
     const group = () => { const g = document.createElement('div'); g.className = 'group'; tools.append(g); return g; };
@@ -140,12 +164,32 @@ export class TopBar {
     if (document.activeElement !== this.zoomInput) this.zoomInput.value = String(level);
   }
 
-  setStock(s: Stockpile, rates?: Record<string, number>, population?: number) {
-    for (const k of RESOURCES) {
-      const r = rates?.[k] ?? 0;
-      const rate = Math.abs(r) >= 0.5 ? ` ${r > 0 ? '+' : '−'}${Math.abs(r).toFixed(0)}/min` : '';
-      this.values.get(k)!.textContent = `${Math.floor(s[k]).toLocaleString()}${rate}`;
+  /** Fill the faction picker (once the world arrives). */
+  setFactions(list: readonly Faction[]) {
+    this.factionSel.innerHTML = '';
+    for (const f of list) {
+      const o = document.createElement('option');
+      o.value = String(f.id);
+      o.textContent = f.id === 0 ? `${f.name} (you)` : f.name;
+      o.style.color = RACES[f.race].color;
+      this.factionSel.append(o);
     }
-    if (population !== undefined && this.popEl) this.popEl.textContent = population.toLocaleString();
+    this.factionSel.value = String(this.viewFaction);
+  }
+
+  setStock(factions: readonly FactionTick[]) {
+    const t = factions[this.viewFaction];
+    if (!t) return;
+    for (const k of RESOURCES) {
+      const r = t.rates[k] ?? 0;
+      const rate = Math.abs(r) >= 0.5 ? ` ${r > 0 ? '+' : '−'}${Math.abs(r).toFixed(0)}/min` : '';
+      this.values.get(k)!.textContent = `${Math.floor(t.stock[k]).toLocaleString()}${rate}`;
+    }
+    if (this.popEl) this.popEl.textContent = t.population.toLocaleString();
+    if (this.popItem) {
+      this.popItem.classList.toggle('starving', t.fed < 0.99);
+      this.popItem.dataset.tip = `People\nEveryone living in houses; half of them can work (${t.employed} employed).\n${t.fed < 0.99 ? `Starving: only ${Math.round(t.fed * 100)}% of the food they eat is in store. Houses are emptying.` : 'Fed: houses are filling up.'}`;
+    }
+    if (this.armyEl) this.armyEl.textContent = String(t.soldiers);
   }
 }

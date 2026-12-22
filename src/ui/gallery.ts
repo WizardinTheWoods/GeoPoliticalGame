@@ -59,6 +59,17 @@ export function buildGallery(root: HTMLElement, atlas: Atlas, props: PropAtlas) 
   props.animalSawmill.forEach((p2, k) => propCell(bld, p2, `Animal sawmill · v${k} (ox walks the gin live)`, 5));
   props.butcher.forEach((p2, k) => propCell(bld, p2, `Butcher · v${k}`, 5));
   props.woodcutter.forEach((p2, k) => propCell(bld, p2, `Woodcutter camp · v${k}`, 5));
+  props.corral.forEach((p2, k) => propCell(bld, p2, `Corral · v${k}`, 5));
+  props.blacksmith.forEach((p2, k) => propCell(bld, p2, `Blacksmith · v${k}`, 5));
+  props.mine.forEach((p2, k) => propCell(bld, p2, `Mine · v${k}`, 5));
+  props.castle.forEach((p2, k) => propCell(bld, p2, `Castle (dwarves, on mountains) · v${k}`, 4));
+  const raceName = { elf: 'Elven tree house', orc: 'Orc hut', dwarf: 'Dwarf house' } as const;
+  for (const r of ['elf', 'orc', 'dwarf'] as const) props.raceHouse[r].forEach((row, sz) => propCell(bld, row[sz * 2], `${raceName[r]} · size ${sz}`, 4));
+  for (const r of ['human', 'elf', 'orc', 'dwarf'] as const) {
+    propCell(bld, props.units[r][0][0], `${r[0].toUpperCase()}${r.slice(1)} soldier`, 6);
+    propCell(bld, props.units[r][1][0], `${r[0].toUpperCase()}${r.slice(1)} archer`, 6);
+    propCell(bld, props.banners[r], `${r[0].toUpperCase()}${r.slice(1)} banner`, 5);
+  }
   const sails = section('Windmill sail frames (animated live)');
   props.sails.forEach((f, k) => { const c = document.createElement('canvas'); c.width = f.width * 4; c.height = f.height * 4; const x = c.getContext('2d')!; x.imageSmoothingEnabled = false; x.drawImage(f, 0, 0, c.width, c.height); cell(sails, c, `frame ${k}`); });
   const vehicles = section('Map-scale movers');

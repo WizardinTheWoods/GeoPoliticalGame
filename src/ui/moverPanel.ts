@@ -1,10 +1,17 @@
+import { EQUIP } from '../sim/movers';
+import { RACES, type Faction, type RaceKey } from '../sim/factions';
 import { MOVER_KEYS, MOVER_TYPES } from '../sim/movers';
 import { CARGO_KEYS, CARGO_NAMES } from '../sim/resources';
 import { MOVER_STRIDE, MS } from '../sim/sim';
 import type { PropAtlas } from '../render/sprites/props';
 import type { Atlas } from '../render/sprites/tiles';
 
-const TASK_TEXT = ['Travelling', 'Running an errand', 'Felling trees', 'Hauling logs', 'Floating to a sawmill'];
+const TASK_TEXT = ['Travelling', 'Running an errand', 'Felling trees', 'Hauling logs', 'Floating to a sawmill', 'Driving a herd', 'Guarding its settlement', 'Raiding', 'Caravan: gathering or trading'];
+
+function equipText(bits: number): string {
+  const parts = [bits & EQUIP.WEAPONS ? 'Weapons (+50% damage)' : '', bits & EQUIP.ARMOR ? 'Armour (−40% damage taken)' : ''].filter(Boolean);
+  return parts.length ? parts.join(', ') : 'None';
+}
 
 /** Find a mover's offset in a snapshot by its stable id, or -1. */
 export function moverOffset(data: Float32Array, id: number): number {
@@ -46,6 +53,7 @@ export class MoverPanel {
       : key === 'trader' ? this.props.traders[id % this.props.traders.length].sprite
       : key === 'person' ? this.props.people[id % this.props.people.length].sprite
       : key === 'logRaft' ? this.props.raft[0]
+      : key === 'soldier' || key === 'archer' ? this.props.units[this.race(data[o + MS.FACTION])][key === 'archer' ? 1 : 0][0].sprite
       : this.atlas.movers[key]?.[0];
     if (src) {
       this.icon.width = src.width * 3; this.icon.height = src.height * 3;
@@ -54,6 +62,14 @@ export class MoverPanel {
       c.drawImage(src, 0, 0, this.icon.width, this.icon.height);
     }
     this.update(data);
+  }
+
+  /** Factions, once the world arrives (names and races for soldiers and caravans). */
+  factions: readonly Faction[] = [];
+  private race(f: number): RaceKey { return this.factions[f]?.race ?? 'human'; }
+  private factionName(f: number): string {
+    const fa = this.factions[f];
+    return fa ? `<span style="color:${RACES[fa.race].color}">${fa.name}</span>` : '—';
   }
 
   close() {
@@ -78,6 +94,9 @@ export class MoverPanel {
     this.body.innerHTML = `
       <dl>
         <dt>Doing</dt><dd>${TASK_TEXT[data[o + MS.TASK]] ?? 'Travelling'}</dd>
+        ${data[o + MS.FACTION] >= 0 ? `<dt>Faction</dt><dd>${this.factionName(data[o + MS.FACTION])}</dd>` : ''}
+        ${data[o + MS.MEMBERS] > 1 ? `<dt>Caravan</dt><dd>${data[o + MS.MEMBERS]} traders travelling as one (cargo pooled)</dd>` : ''}
+        ${type.key === 'soldier' || type.key === 'archer' ? `<dt>Equipment</dt><dd>${equipText(data[o + MS.EQUIP])}</dd>` : ''}
         <dt>Health</dt><dd>${Math.round(hp)} / ${maxHp}${bar(hp, maxHp, 'hp')}</dd>
         <dt>Crew</dt><dd>${data[o + MS.CREW] ? `${data[o + MS.CREW]} needed` : 'None'}</dd>
         <dt>Cargo</dt><dd>${Math.round(used)} / ${cap} CU${bar(used, cap, 'cargo')}</dd>
